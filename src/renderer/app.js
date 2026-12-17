@@ -1,0 +1,1501 @@
+/* Impressão Fácil: telas do app (Fotos, Pedido, Como vai sair, Imprimir). */
+(function () {
+  'use strict';
+
+  var api = window.api;
+  var conteudo = document.getElementById('conteudo');
+  var rodape = document.getElementById('rodape');
+  var modalEl = document.getElementById('modal');
+  var avisoEl = document.getElementById('aviso');
+
+  var QUALIDADES = [
+    { id: 'normal', t: 'Normal', d: 'Mais rápida' },
+    { id: 'alta', t: 'Alta', d: 'Recomendada' },
+    { id: 'maxima', t: 'Máxima', d: 'Mais lenta' }
+  ];
+  var PASSOS = [
+    { id: 'lib', nome: 'Fotos' },
+    { id: 'ped', nome: 'Pedido' },
+    { id: 'prev', nome: 'Como vai sair' },
+    { id: 'imp', nome: 'Imprimir' }
+  ];
+
+  var S = {
+    tela: 'lib',
+    bib: { pastas: [], fotos: [] },
+    pasta: null,
+    sel: [],
+    qtd: {},
+    qual: {},
+    cfg: { qualidade: 'alta', impressora: '', mostrarJanela: false },
+    impressora: { nome: '', lista: [] },
+    estadoImp: null,
+    criandoPasta: false,
+    nomeNova: '',
+    foco: null,
+    molduraVisivel: false,
+    fila: [],
+    feitas: 0,
+    folhaAtual: 0,
+    folhasProntas: 0,
+    trabalhoPendente: false,
+    documento: '',
+    impressoraFila: '',
+    estado: 'parado',
+    alerta: '',
+    pedirPausa: false,
+    loop: false,
+    demorando: false,
+    arrastando: false,
+    renderPendente: false
+  };
+
+  // ---------- utilidades ----------
+  function esc(t) {
+    return String(t == null ? '' : t).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function dormir(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function fotoUrl(id) { return api.urlFoto ? api.urlFoto(id) : 'foto://' + encodeURIComponent(id) + '/'; }
+  function fotoPorId(id) { return S.bib.fotos.find(function (f) { return f.id === id; }) || null; }
+  function pastaPorId(id) { return S.bib.pastas.find(function (p) { return p.id === id; }) || null; }
+  function qtdNum(id) { var n = parseInt(S.qtd[id], 10); return isFinite(n) && n > 0 ? n : 0; }
+  function qtdFinal(id) { return qtdNum(id) || 1; }
+  function qualDe(id) { return S.qual[id] || S.cfg.qualidade || 'alta'; }
+  function nomeQual(q) { return (QUALIDADES.find(function (x) { return x.id === q; }) || QUALIDADES[1]).t; }
+  function plural(n, um, varios) { return n + ' ' + (n === 1 ? um : varios); }
+
+  var avisoTimer = null;
+  function avisar(texto, tipo, duracao) {
+    avisoEl.textContent = texto;
+    avisoEl.className = 'aviso' + (tipo === 'erro' ? ' erro' : '');
+    avisoEl.hidden = false;
+    clearTimeout(avisoTimer);
+    avisoTimer = setTimeout(function () { avisoEl.hidden = true; }, duracao || (tipo === 'erro' ? 7000 : 4000));
+  }
+
+  async function chamar(promessa) {
+    var r = await promessa;
+    if (!r || !r.ok) {
+      avisar((r && r.erro) || 'Algo deu errado.', 'erro');
+      return null;
+    }
+    return { valor: r.valor };
+  }
+
+  var IC = {
+    pasta: '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"></path></svg>',
+    enviar: '<svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#1f5fbf" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3"></path><path d="m7 8 5-5 5 5"></path><path d="M20 15v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-4"></path></svg>',
+    check: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg>',
+    imagem: '<svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#8a929c" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"></rect><circle cx="9" cy="9" r="2"></circle><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"></path></svg>',
+    impressora: '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9V3h12v6"></path><rect x="3" y="9" width="18" height="9" rx="2"></rect><path d="M6 14h12v7H6z"></path></svg>',
+    girar: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#1f5fbf" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"></path><path d="M21 3v5h-5"></path></svg>',
+    pontos: '<svg width="22" height="22" viewBox="0 0 24 24" fill="#8a929c" aria-hidden="true"><circle cx="9" cy="6" r="1.8"></circle><circle cx="15" cy="6" r="1.8"></circle><circle cx="9" cy="12" r="1.8"></circle><circle cx="15" cy="12" r="1.8"></circle><circle cx="9" cy="18" r="1.8"></circle><circle cx="15" cy="18" r="1.8"></circle></svg>',
+    x: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>',
+    ok: '<svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#1e7a46" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg>'
+  };
+
+  function mini(id) {
+    return '<img src="' + fotoUrl(id) + '" alt="" loading="lazy" draggable="false">';
+  }
+
+  // ---------- dados ----------
+  async function recarregarBiblioteca() {
+    var r = await chamar(api.listar());
+    if (!r) return;
+    S.bib = r.valor;
+    var ids = {};
+    S.bib.fotos.forEach(function (f) { ids[f.id] = true; });
+    S.sel = S.sel.filter(function (id) { return ids[id]; });
+    if (!pastaPorId(S.pasta)) S.pasta = S.bib.pastas.length ? S.bib.pastas[0].id : null;
+  }
+
+  async function atualizarImpressora(semEstado) {
+    var r = await api.impressoras();
+    if (r && r.ok) S.impressora = r.valor;
+    if (!semEstado && !S.loop) {
+      var e = await api.estadoImpressora();
+      S.estadoImp = e && e.ok ? e.valor : null;
+    }
+    renderChip();
+  }
+
+  function nomeImpressora() {
+    var n = S.impressora.nome;
+    var p = (S.impressora.lista || []).find(function (x) { return x.name === n; });
+    return p ? p.displayName : n;
+  }
+
+  // ---------- desenho geral ----------
+  function render() {
+    if (S.arrastando) { S.renderPendente = true; return; }
+    renderPassos();
+    renderChip();
+    if (S.tela === 'lib') renderLib();
+    else if (S.tela === 'ped') renderPed();
+    else if (S.tela === 'prev') renderPrev();
+    else renderImp();
+    salvarPedido();
+  }
+
+  function renderPassos() {
+    var atual = PASSOS.findIndex(function (p) { return p.id === S.tela; });
+    document.getElementById('passos').innerHTML = PASSOS.map(function (p, i) {
+      var cls = i === atual ? 'ativo' : (i < atual ? 'feito' : '');
+      var conteudoPasso = '<span class="num">' + (i + 1) + '</span><span class="nome">' + p.nome + '</span>';
+      if (i < atual && !S.loop) conteudoPasso = '<button class="passo-btn" data-acao="irPasso" data-id="' + p.id + '" title="Voltar para ' + p.nome + '">' + conteudoPasso + '</button>';
+      return '<li class="' + cls + '"' + (i === atual ? ' aria-current="step"' : '') + '>' + conteudoPasso + '</li>';
+    }).join('');
+  }
+
+  function renderChip() {
+    var chip = document.getElementById('chipImpressora');
+    var nome = nomeImpressora();
+    var st = S.estadoImp;
+    var cls = '';
+    var txt;
+    var curto = String(nome || '').replace(/\s+series$/i, '');
+    if (!nome) { txt = 'Sem impressora'; cls = 'atencao'; }
+    else if (!st || st.estado === 'desconhecido') { txt = 'Impressora'; cls = ''; }
+    else if (st.estado === 'imprimindo') { txt = 'Imprimindo'; cls = 'ok'; }
+    else if (st.estado === 'livre') { txt = 'Pronta'; cls = 'ok'; }
+    else if (st.estado === 'sem-papel') { txt = 'Sem papel'; cls = 'atencao'; }
+    else if (st.estado === 'desligada') { txt = 'Desligada'; cls = 'atencao'; }
+    else { txt = 'Precisa de atenção'; cls = 'atencao'; }
+    chip.className = 'chip-impressora ' + cls;
+    chip.innerHTML = '<span class="bola"></span><span class="txt"><b>' + esc(txt) + '</b>' + (curto ? '<small>' + esc(curto) + '</small>' : '') + '</span>';
+    chip.title = txt + (nome ? ' · ' + nome : '');
+  }
+
+  function esconderAviso() { avisoEl.hidden = true; clearTimeout(avisoTimer); }
+
+  function irPara(tela) {
+    esconderAviso();
+    S.tela = tela;
+    S.molduraVisivel = false;
+    render();
+    conteudo.scrollTop = 0;
+  }
+
+  // ---------- 1. Fotos ----------
+  function renderLib() {
+    var pasta = pastaPorId(S.pasta);
+    var fotos = pasta ? S.bib.fotos.filter(function (f) { return f.pastaId === pasta.id; }) : [];
+    var selAqui = fotos.filter(function (f) { return S.sel.indexOf(f.id) >= 0; }).length;
+
+    var pastasHtml = S.bib.pastas.map(function (p) {
+      var on = p.id === S.pasta;
+      return '<button class="pasta' + (on ? ' on' : '') + '" data-acao="abrirPasta" data-id="' + p.id + '" aria-pressed="' + on + '">' +
+        IC.pasta + '<span class="nome">' + esc(p.nome) + '</span><span class="qtd">' + p.total + '</span></button>';
+    }).join('');
+    if (!S.bib.pastas.length) pastasHtml = '<p class="nota">Ainda não há pastas. Crie a primeira abaixo.</p>';
+
+    var formPasta = S.criandoPasta
+      ? '<form class="form-pasta" data-form="novaPasta"><label for="nomePasta">Nome da pasta</label>' +
+        '<input id="nomePasta" class="campo" maxlength="60" placeholder="Ex.: Natal redondas" value="' + esc(S.nomeNova) + '" autocomplete="off">' +
+        '<div class="linha-botoes"><button type="button" class="btn-p" data-acao="cancelarPasta">Cancelar</button><button type="submit" class="btn-p azul">Criar</button></div></form>'
+      : '<button class="nova-pasta" data-acao="novaPasta">+ Nova pasta</button>';
+    formPasta = '<button class="btn-p anteriores" data-acao="anteriores">Pedidos anteriores</button>' + formPasta;
+
+    var direita;
+    if (!pasta) {
+      direita = '<div class="vazio"><b>Comece criando uma pasta</b><span>Por exemplo: “Fotos natalinas redondas”. Depois é só arrastar as fotos para ela.</span></div>';
+    } else {
+      var grade = fotos.length
+        ? '<div class="grade">' + fotos.map(function (f) {
+            var on = S.sel.indexOf(f.id) >= 0;
+            return '<button class="foto' + (on ? ' on' : '') + '" data-acao="marcarFoto" data-id="' + f.id + '" aria-pressed="' + on + '">' +
+              '<span class="mini">' + mini(f.id) + '</span><span class="nome" title="' + esc(f.nome) + '">' + esc(f.nome) + '</span>' +
+              (fotoMexida(f) ? '<span class="ajustada">ajustada</span>' : '') +
+              (on ? '<span class="check">' + IC.check + '</span>' : '') + '</button>';
+          }).join('') + '</div>'
+        : '<div class="vazio">Pasta vazia. Arraste as fotos para o quadro azul acima.</div>';
+      direita =
+        '<button class="soltar" data-acao="escolherArquivos">' + IC.enviar +
+        '<span><span class="t1">Arraste as fotos da pasta do computador para cá</span>' +
+        '<span class="t2">Elas entram na pasta “' + esc(pasta.nome) + '”. Ou clique aqui para escolher. Aceita fotos, arquivos do Corel (.cdr), PDF, TIFF e Photoshop.</span></span></button>' +
+        '<div class="cabeca-pasta"><h2 title="' + esc(pasta.nome) + '">' + esc(pasta.nome) + '</h2><div class="acoes">' +
+        '<button class="btn-p" data-acao="escolherTodas"' + (fotos.length ? '' : ' disabled') + '>Escolher todas</button>' +
+        '<button class="btn-p" data-acao="limparEscolha"' + (S.sel.length ? '' : ' disabled') + '>Limpar escolha</button>' +
+        '<button class="btn-p" data-acao="maisOpcoes" aria-haspopup="dialog">Mais…</button></div></div>' +
+        grade;
+    }
+
+    conteudo.innerHTML =
+      '<div class="lib"><nav class="pastas" aria-label="Pastas"><h2>Pastas</h2><div class="lista-pastas">' + pastasHtml + '</div>' + formPasta + '</nav>' +
+      '<section class="lib-dir" id="areaSoltar" aria-label="Fotos da pasta">' + direita + '</section></div>';
+
+    var n = S.sel.length;
+    var fora = n - selAqui;
+    rodape.innerHTML =
+      '<span class="info">' + (n ? plural(n, 'foto escolhida', 'fotos escolhidas') + (fora > 0 && pasta ? ' <small style="color:var(--texto-2)">(' + fora + ' em outra' + (fora === 1 ? '' : 's') + ' pasta' + (fora === 1 ? '' : 's') + ')</small>' : '') : 'Clique nas fotos que vai imprimir') + '</span>' +
+      '<button class="btn btn-azul" data-acao="irPedido"' + (n ? '' : ' disabled') + '>Montar pedido →</button>';
+
+    if (S.criandoPasta) {
+      var campo = document.getElementById('nomePasta');
+      if (campo) { campo.focus(); campo.setSelectionRange(campo.value.length, campo.value.length); }
+    }
+  }
+
+  async function importarCaminhos(caminhos) {
+    if (!S.pasta) { avisar('Crie uma pasta primeiro.', 'erro'); return; }
+    caminhos = (caminhos || []).filter(Boolean);
+    if (!caminhos.length) return;
+    var demorado = caminhos.some(function (c) { return /\.(cdr|cdt|cmx|eps|ai|pdf|tiff?|psd|heic|heif|svg)$/i.test(c) || !/\.[a-z0-9]{2,5}$/i.test(c); });
+    var corel = caminhos.some(function (c) { return /\.(cdr|cdt|cmx|eps)$/i.test(c); });
+    if (demorado) avisar(corel ? 'Abrindo os arquivos pelo CorelDRAW… Cada arquivo do Corel pode levar até um minuto. Não feche o app.' : 'Abrindo os arquivos… aguarde um pouquinho.', '', 600000);
+    S.importando = true;
+    var r;
+    try { r = await chamar(api.importar(S.pasta, caminhos)); } finally { S.importando = false; if (demorado) esconderAviso(); }
+    if (!r) return;
+    await recarregarBiblioteca();
+    render();
+    var a = r.valor.adicionadas.length;
+    var ig = r.valor.ignoradas;
+    var rep = r.valor.repetidas || [];
+    if (rep.length) {
+      var msgRep = plural(rep.length, 'foto já estava', 'fotos já estavam') + ' nesta pasta e não ' + (rep.length === 1 ? 'foi copiada' : 'foram copiadas') + ' de novo.';
+      if (!a && !ig.length) { avisar(msgRep); return; }
+      if (a && !ig.length) { avisar(plural(a, 'foto adicionada', 'fotos adicionadas') + '. ' + msgRep); return; }
+    }
+    if (a && !ig.length) avisar(plural(a, 'foto adicionada', 'fotos adicionadas') + '.');
+    else if (a && ig.length) avisar(plural(a, 'foto adicionada', 'fotos adicionadas') + '. ' + plural(ig.length, 'arquivo ficou de fora', 'arquivos ficaram de fora') + ': ' + ig.slice(0, 3).map(function (x) { return x.arquivo; }).join(', ') + (ig.length > 3 ? '…' : '') + '.', 'erro');
+    else if (ig.length) avisar('Nenhuma foto adicionada. ' + ig[0].arquivo + ' ' + ig[0].motivo + '.', 'erro');
+  }
+
+  // ---------- 2. Pedido ----------
+  function renderPed() {
+    var total = totalFolhas();
+    var itens = S.sel.map(function (id) {
+      var f = fotoPorId(id);
+      var p = pastaPorId(f.pastaId);
+      return '<div class="item"><span class="mini">' + mini(id) + '</span>' +
+        '<span class="txt"><b title="' + esc(f.nome) + '">' + esc(f.nome) + '</b><small title="' + esc(p ? p.nome : '') + '">' + esc(p ? p.nome : '') + '</small></span>' +
+        '<span class="qual-foto" role="group" aria-label="Qualidade de ' + esc(f.nome) + '">' + QUALIDADES.map(function (q) {
+          var on = qualDe(id) === q.id;
+          return '<button class="' + (on ? 'on' : '') + '" data-acao="qualFoto" data-id="' + id + '" data-q="' + q.id + '" aria-pressed="' + on + '">' + q.t + '</button>';
+        }).join('') + '</span>' +
+        '<button class="qtd-btn" data-acao="menos" data-id="' + id + '" aria-label="Uma folha a menos de ' + esc(f.nome) + '">−</button>' +
+        '<input class="qtd-campo" type="text" inputmode="numeric" maxlength="3" data-qtd="' + id + '" value="' + esc(S.qtd[id] == null ? 1 : S.qtd[id]) + '" aria-label="Quantidade de folhas de ' + esc(f.nome) + '">' +
+        '<button class="qtd-btn" data-acao="mais" data-id="' + id + '" aria-label="Uma folha a mais de ' + esc(f.nome) + '">+</button>' +
+        '<button class="tirar" data-acao="tirarDoPedido" data-id="' + id + '" aria-label="Tirar ' + esc(f.nome) + ' do pedido" title="Tirar do pedido">' + IC.x + '</button></div>';
+    }).join('');
+    var todasIguais = S.sel.length && S.sel.every(function (id) { return qualDe(id) === qualDe(S.sel[0]); }) ? qualDe(S.sel[0]) : '';
+    var quals = QUALIDADES.map(function (q) {
+      var on = q.id === todasIguais;
+      return '<button class="opcao' + (on ? ' on' : '') + '" data-acao="qualidadeTodas" data-id="' + q.id + '" aria-pressed="' + on + '"><b>' + q.t + '</b><small>' + q.d + '</small></button>';
+    }).join('');
+    conteudo.innerHTML =
+      '<div class="ped"><section class="ped-lista"><div class="titulo-linha"><h2>Qualidade e quantidade de cada foto</h2><span>Clique no número para digitar</span></div>' +
+      '<div class="itens">' + itens + '</div></section>' +
+      '<aside class="painel"><div><h3>Mudar a qualidade de todas</h3><div class="opcoes3">' + quals + '</div><p class="nota" style="margin-top:10px">Ou escolha a qualidade de cada foto na lista.</p></div>' +
+      '<div class="caixa-cinza"><span>Papel</span><b>A4 · Papel arroz</b></div>' +
+      '<div class="caixa-cinza"><span>Impressora</span><b title="' + esc(nomeImpressora()) + '">' + esc(nomeImpressora() || 'Nenhuma') + '</b></div>' +
+      '<p class="nota">As fotos vão para a fila de impressão na ordem desta lista. Lá dá para mudar a ordem arrastando.</p>' +
+      '<div class="total" id="totalPedido">Total: <strong>' + plural(total, 'folha', 'folhas') + '</strong></div></aside></div>';
+    rodape.innerHTML =
+      '<button class="btn btn-branco" data-acao="irLib">← Voltar às fotos</button>' +
+      '<button class="btn btn-azul" data-acao="irPrev">Ver como vai sair →</button>';
+  }
+
+  function totalFolhas() {
+    return S.sel.reduce(function (s, id) { return s + qtdFinal(id); }, 0);
+  }
+
+  function atualizarTotal() {
+    var el = document.getElementById('totalPedido');
+    if (el) el.innerHTML = 'Total: <strong>' + plural(totalFolhas(), 'folha', 'folhas') + '</strong>';
+  }
+
+  // ---------- 3. Como vai sair ----------
+  var PREV = { k: 1, el: null, desenho: null, proporcao: 0 };
+
+  function focoAtual() {
+    return S.sel.indexOf(S.foco) >= 0 ? S.foco : S.sel[0];
+  }
+
+  function renderPrev() {
+    var fid = focoAtual();
+    S.foco = fid;
+    var f = fotoPorId(fid);
+    var fm = Layout.normalizarForma(f.forma);
+    var emForma = fm.tipo !== 'folha';
+    var minis = S.sel.map(function (id) {
+      var x = fotoPorId(id);
+      var on = id === fid;
+      var aj = fotoMexida(x) ? '<span class="ajustada">ajustada</span>' : '';
+      return '<button class="mini-btn' + (on ? ' on' : '') + '" data-acao="focar" data-id="' + id + '" aria-pressed="' + on + '">' +
+        '<span class="mini">' + mini(id) + '</span><b>' + esc(x.nome) + '</b>' + aj + '<small>' + plural(qtdFinal(id), 'folha', 'folhas') + '</small></button>';
+    }).join('');
+    var legenda = plural(qtdFinal(fid), 'folha', 'folhas') + ' desta foto · o ajuste vale para todas elas';
+    if (emForma) legenda = esc(Layout.descreverForma(fm)) + ' em cada folha · ' + legenda;
+    conteudo.innerHTML =
+      '<div class="prev">' + renderFerramentas(f, fm) +
+      '<div class="prev-esq" id="prevEsq">' +
+      '<div class="pagina-wrap" id="paginaWrap"><div class="pagina' + (S.molduraVisivel ? ' editando' : '') + '" id="pagina">' +
+      '<div class="caixa-foto' + (emForma ? ' fantasma' : '') + '" id="caixaFoto" tabindex="0" role="img" aria-label="Foto ' + esc(f.nome) + '. Use as setas do teclado para mover, + e − para o tamanho e R para girar.">' +
+      '<img src="' + fotoUrl(fid) + '" alt="" draggable="false"></div>' +
+      (emForma ? '<div class="formas-camada" id="formasCamada"></div>' : '') +
+      (margemImp() ? '<div class="margem-impressao" id="margemImp" aria-hidden="true"></div>' : '') + '</div>' +
+      '<div class="moldura" id="moldura"' + (S.molduraVisivel ? '' : ' hidden') + '>' +
+      '<button class="alca girar" data-alca="girar" aria-label="Girar: segure e arraste em volta" title="Segure e gire">' + IC.girar + '</button>' +
+      '<button class="alca c1" data-alca="escala" aria-label="Tamanho" title="Segure e puxe"></button>' +
+      '<button class="alca c2" data-alca="escala" aria-label="Tamanho" title="Segure e puxe"></button>' +
+      '<button class="alca c3" data-alca="escala" aria-label="Tamanho" title="Segure e puxe"></button>' +
+      '<button class="alca c4" data-alca="escala" aria-label="Tamanho" title="Segure e puxe"></button>' +
+      '</div></div>' +
+      '<span class="prev-legenda">' + legenda + '</span>' +
+      (margemImp() ? '<span class="prev-margem"><span class="traco" aria-hidden="true"></span>Linha vermelha: limite da impressora. O que fica fora dela (' + margemImp() + ' mm da borda) não sai.</span>' : '') + '</div>' +
+      '<aside class="prev-dir"><h2>Fotos do pedido</h2><div class="miniaturas">' + minis + '</div>' +
+      '<div class="ajuda"><h3>Como ajustar</h3>' +
+      (emForma ? '<span>A foto fica dentro do formato. O que está fora não sai no papel.' + (fm.qtd > 1 ? ' Ajuste a primeira cópia; as outras copiam.' : '') + '</span>' : '') +
+      '<span><b>Mover:</b> clique na foto, segure e arraste.</span>' +
+      '<span><b>Tamanho:</b> segure um quadradinho do canto e puxe na diagonal.</span>' +
+      '<span><b>Girar:</b> segure a seta redonda e gire.</span>' +
+      '<span class="agora" id="agora"></span></div>' +
+      '<button class="btn btn-branco" data-acao="original" style="height:56px;font-size:18px">Voltar a foto como veio</button></aside></div>';
+    rodape.innerHTML =
+      '<button class="btn btn-branco" data-acao="irPedido">← Mudar o pedido</button>' +
+      '<button class="btn btn-azul" data-acao="irImp">Está certo, ir para a fila →</button>';
+    montarEditor();
+  }
+
+  // Desenhos pequenos dos formatos, para os botões.
+  var ICF = (function () {
+    var a = '<svg width="34" height="34" viewBox="0 0 34 34" fill="#e8eefb" stroke="#1f5fbf" stroke-width="2.2" stroke-linejoin="round" aria-hidden="true">';
+    return {
+      folha: a + '<rect x="9" y="4" width="16" height="26" rx="1.5"></rect></svg>',
+      circulo: a + '<circle cx="17" cy="17" r="13"></circle></svg>',
+      quadrado: a + '<rect x="5" y="5" width="24" height="24"></rect></svg>',
+      arredondado: a + '<rect x="5" y="5" width="24" height="24" rx="6"></rect></svg>',
+      coracao: a + '<path d="M17 29C13 25 4 20 4 12.5 4 8 7.5 5 11 5c2.8 0 4.8 1.6 6 4 1.2-2.4 3.2-4 6-4 3.5 0 7 3 7 7.5C30 20 21 25 17 29z"></path></svg>',
+      retangulo: a + '<rect x="3" y="9" width="28" height="16"></rect></svg>',
+      oval: a + '<ellipse cx="17" cy="17" rx="10" ry="14"></ellipse></svg>'
+    };
+  })();
+
+  function renderFerramentas(f, fm) {
+    var botoes = Object.keys(Layout.FORMAS).map(function (tipo) {
+      var on = fm.tipo === tipo;
+      return '<button class="forma-btn' + (on ? ' on' : '') + '" data-acao="formaTipo" data-id="' + tipo + '" aria-pressed="' + on + '">' +
+        ICF[tipo] + '<span>' + esc(Layout.FORMAS[tipo].nome) + '</span></button>';
+    }).join('');
+    var mais = '';
+    if (fm.tipo !== 'folha') {
+      var d = Layout.FORMAS[fm.tipo];
+      var campo = function (c, rotulo) {
+        return '<div class="campo-forma"><span class="rot">' + rotulo + '</span><span class="ctl">' +
+          '<button class="qtd-btn p" data-acao="formaMenos" data-id="' + c + '" aria-label="' + rotulo + ' menor">−</button>' +
+          '<span class="cm-caixa"><input class="cm-input" inputmode="decimal" data-forma-campo="' + c + '" value="' + Layout.cm(fm[c]) + '" aria-label="' + rotulo + ' em centímetros"><span class="un">cm</span></span>' +
+          '<button class="qtd-btn p" data-acao="formaMais" data-id="' + c + '" aria-label="' + rotulo + ' maior">+</button></span></div>';
+      };
+      var tam = d.igual ? campo('w', fm.tipo === 'circulo' ? 'Diâmetro' : (fm.tipo === 'coracao' ? 'Largura' : 'Lado')) : campo('w', 'Largura') + campo('h', 'Altura');
+      var atalhos = d.igual ? '<div class="atalhos">' + [19, 15, 10, 5, 4].map(function (c) {
+        return '<button class="chip-btn' + (fm.w === c * 10 ? ' on' : '') + '" data-acao="formaAtalho" data-id="' + c + '">' + c + ' cm</button>';
+      }).join('') + '</div>' : '';
+      var max = Layout.cabem(fm.w, fm.h);
+      var qtd = '<div class="campo-forma"><span class="rot">Quantos na folha</span><span class="ctl">' +
+        '<button class="qtd-btn p" data-acao="formaQtdMenos" aria-label="Um a menos"' + (fm.qtd <= 1 ? ' disabled' : '') + '>−</button>' +
+        '<b class="num">' + fm.qtd + '</b>' +
+        '<button class="qtd-btn p" data-acao="formaQtdMais" aria-label="Um a mais"' + (fm.qtd >= max ? ' disabled' : '') + '>+</button></span></div>' +
+        (max > 1
+          ? '<button class="btn btn-branco encher" data-acao="formaEncher"' + (fm.qtd >= max ? ' disabled' : '') + '>Encher a folha (cabem ' + max + ')</button>'
+          : '<small class="dica-forma">Nesse tamanho cabe só 1 na folha.</small>');
+      var linha = '<label class="check-linha"><input type="checkbox" data-forma-linha' + (fm.linha ? ' checked' : '') + '> Linha fininha para recortar</label>';
+      mais = '<h3>Tamanho</h3>' + tam + atalhos + '<h3>Na folha</h3>' + qtd + linha;
+    } else {
+      mais = '<p class="dica-forma">A foto sai na folha A4 inteira. Para recortar em círculo, quadrado ou outro formato, escolha acima.</p>';
+    }
+    return '<aside class="prev-ferr" aria-label="Ferramentas"><h2>Formato</h2><div class="formas">' + botoes + '</div>' + mais + '</aside>';
+  }
+
+  function fotoMexida(f) {
+    return !!f && (!Layout.ehPadrao(f.ajuste) || !Layout.ehFolha(f.forma));
+  }
+
+  function medirPagina() {
+    var area = document.getElementById('prevEsq');
+    var wrap = document.getElementById('paginaWrap');
+    if (!area || !wrap) return;
+    var altura = Math.max(300, Math.min(area.clientHeight - (document.getElementById('margemImp') ? 84 : 50), (area.clientWidth - 40) * 297 / 210, 900));
+    var largura = altura * 210 / 297;
+    wrap.style.width = largura + 'px';
+    wrap.style.height = altura + 'px';
+    PREV.k = largura / 210;
+    var m = document.getElementById('margemImp');
+    if (m) { var px = margemImp() * PREV.k; m.style.left = m.style.top = m.style.right = m.style.bottom = px + 'px'; }
+  }
+
+  // Margem que a impressora não imprime, em mm (vem das Configurações).
+  function margemImp() {
+    var m = Number(S.cfg && S.cfg.margem);
+    return m === 0 || m === 3 || m === 5 ? m : 3;
+  }
+
+  // Tamanho visível da foto dentro da caixa A4 (a foto é encaixada sem cortar).
+  function areaVisivel(c) {
+    var ia = PREV.proporcao;
+    if (!ia) return c;
+    var w = c.w, h = c.h;
+    if (ia > w / h) h = w / ia; else w = h * ia;
+    return { left: c.left + (c.w - w) / 2, top: c.top + (c.h - h) / 2, w: w, h: h, r: c.r };
+  }
+
+  function formaDoFoco() {
+    var f = fotoPorId(S.foco);
+    return Layout.normalizarForma(f && f.forma);
+  }
+
+  // Retângulo da foto na folha, em mm (antes do giro).
+  function retanguloFoto(aj) {
+    var fm = formaDoFoco();
+    if (fm.tipo === 'folha') return areaVisivel(Layout.caixa(aj));
+    var p0 = Layout.posicoes(fm)[0];
+    var r = Layout.fotoNaForma(aj, fm, PREV.proporcao);
+    return { left: p0.left + r.left, top: p0.top + r.top, w: r.w, h: r.h, r: r.r };
+  }
+
+  function aplicarAjuste(aj) {
+    var c = retanguloFoto(aj);
+    var k = PREV.k;
+    ['caixaFoto', 'moldura'].forEach(function (idEl) {
+      var el = document.getElementById(idEl);
+      if (!el) return;
+      el.style.left = (c.left * k) + 'px';
+      el.style.top = (c.top * k) + 'px';
+      el.style.width = (c.w * k) + 'px';
+      el.style.height = (c.h * k) + 'px';
+      el.style.transform = 'rotate(' + c.r + 'deg)';
+    });
+    if (PREV.desenho) PREV.desenho.atualizar(aj, PREV.proporcao);
+    var a = Layout.normalizar(aj);
+    var giro = ((Math.round(a.r) % 360) + 360) % 360;
+    var agora = document.getElementById('agora');
+    if (agora) agora.textContent = 'Agora: tamanho ' + Math.round(a.s * 100) + '% · giro ' + giro + '°';
+  }
+
+  var salvarTimer = null;
+  function guardarAjuste(id, aj, imediato) {
+    var f = fotoPorId(id);
+    if (!f) return;
+    f.ajuste = Layout.normalizar(aj);
+    clearTimeout(salvarTimer);
+    var salvar = function () { chamar(api.salvarAjuste(id, f.ajuste)); };
+    if (imediato) salvar(); else salvarTimer = setTimeout(salvar, 400);
+  }
+
+  // Troca o formato da foto em foco (e, se vier, o ajuste) e salva.
+  function mudarForma(forma, ajuste) {
+    var f = fotoPorId(S.foco);
+    if (!f) return;
+    f.forma = Layout.normalizarForma(forma);
+    if (ajuste) f.ajuste = Layout.normalizar(ajuste);
+    clearTimeout(salvarTimer);
+    render();
+    chamar(api.salvarForma(f.id, f.forma, f.ajuste));
+  }
+
+  // Muda o tamanho do formato; o ajuste acompanha, para a foto continuar no mesmo lugar dentro dele.
+  function mudarTamanho(campo, mm) {
+    var f = fotoPorId(S.foco);
+    if (!f) return;
+    var fm = Layout.normalizarForma(f.forma);
+    if (fm.tipo === 'folha' || !isFinite(mm)) return;
+    var nova = Object.assign({}, fm);
+    nova[campo] = mm;
+    if (Layout.FORMAS[fm.tipo].igual) nova.h = nova.w;
+    nova = Layout.normalizarForma(nova);
+    var fx = nova.w / fm.w, fy = nova.h / fm.h;
+    var a = Layout.normalizar(f.ajuste);
+    mudarForma(nova, { s: a.s, x: a.x * fx, y: a.y * fy, r: a.r });
+  }
+
+  function mostrarMoldura(v) {
+    S.molduraVisivel = v;
+    var m = document.getElementById('moldura');
+    if (m) m.hidden = !v;
+    var p = document.getElementById('pagina');
+    if (p) p.classList.toggle('editando', v);
+  }
+
+  function montarEditor() {
+    medirPagina();
+    var fid = S.foco;
+    var f = fotoPorId(fid);
+    if (!f) return;
+    PREV.proporcao = 0;
+    PREV.desenho = null;
+    var camada = document.getElementById('formasCamada');
+    if (camada) {
+      PREV.desenho = Desenho.montar(camada, { url: fotoUrl(fid), forma: f.forma, ajuste: f.ajuste, proporcao: 0, k: PREV.k, u: 'px' });
+    }
+    aplicarAjuste(f.ajuste);
+    var img = document.querySelector('#caixaFoto img');
+    var medirImg = function () {
+      if (img.naturalWidth && img.naturalHeight) { PREV.proporcao = img.naturalWidth / img.naturalHeight; aplicarAjuste(f.ajuste); }
+    };
+    if (img.complete) medirImg(); else img.addEventListener('load', medirImg);
+    var pagina = document.getElementById('pagina');
+    var wrap = document.getElementById('paginaWrap');
+    var caixa = document.getElementById('caixaFoto');
+    var drag = null;
+
+    function centroTela(aj) {
+      var r = wrap.getBoundingClientRect();
+      var z = r.width / (wrap.offsetWidth || 1);
+      var c = retanguloFoto(aj);
+      return { x: r.left + (c.left + c.w / 2) * PREV.k * z, y: r.top + (c.top + c.h / 2) * PREV.k * z, z: z };
+    }
+
+    function comecar(e, modo) {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      var alvo = e.currentTarget;
+      try { alvo.setPointerCapture(e.pointerId); } catch (err) { /* ok */ }
+      var a0 = Layout.normalizar(f.ajuste);
+      var c = centroTela(a0);
+      drag = { modo: modo, alvo: alvo, a0: a0, c: c, px: e.clientX, py: e.clientY,
+        d0: Math.max(10, Math.hypot(e.clientX - c.x, e.clientY - c.y)), ang0: Math.atan2(e.clientY - c.y, e.clientX - c.x) };
+      S.arrastando = true;
+      mostrarMoldura(true);
+      alvo.addEventListener('pointermove', mexer);
+      alvo.addEventListener('pointerup', soltar);
+      alvo.addEventListener('pointercancel', soltar);
+    }
+    function mexer(e) {
+      if (!drag) return;
+      var a = Object.assign({}, drag.a0);
+      var mmPorPx = 1 / (PREV.k * drag.c.z);
+      if (drag.modo === 'mover') {
+        a.x = drag.a0.x + (e.clientX - drag.px) * mmPorPx;
+        a.y = drag.a0.y + (e.clientY - drag.py) * mmPorPx;
+      } else if (drag.modo === 'escala') {
+        var d = Math.hypot(e.clientX - drag.c.x, e.clientY - drag.c.y);
+        a.s = drag.a0.s * d / drag.d0;
+      } else {
+        var ang = Math.atan2(e.clientY - drag.c.y, e.clientX - drag.c.x);
+        a.r = Layout.grudarGiro(drag.a0.r + (ang - drag.ang0) * 180 / Math.PI);
+      }
+      f.ajuste = Layout.normalizar(a);
+      aplicarAjuste(f.ajuste);
+    }
+    function soltar() {
+      if (!drag) return;
+      var alvo = drag.alvo;
+      alvo.removeEventListener('pointermove', mexer);
+      alvo.removeEventListener('pointerup', soltar);
+      alvo.removeEventListener('pointercancel', soltar);
+      drag = null;
+      S.arrastando = false;
+      guardarAjuste(fid, f.ajuste, true);
+      atualizarEtiquetaAjustada(fid);
+      if (S.renderPendente) { S.renderPendente = false; render(); }
+    }
+
+    caixa.addEventListener('pointerdown', function (e) { comecar(e, 'mover'); });
+    document.querySelectorAll('#moldura .alca').forEach(function (b) {
+      b.addEventListener('pointerdown', function (e) { comecar(e, b.getAttribute('data-alca')); });
+    });
+    pagina.addEventListener('pointerdown', function (e) {
+      if (e.target === pagina) mostrarMoldura(false);
+    });
+    caixa.addEventListener('focus', function () { mostrarMoldura(true); });
+    caixa.addEventListener('keydown', function (e) {
+      var a = Layout.normalizar(f.ajuste);
+      var passo = e.shiftKey ? 5 : 1;
+      var mudou = true;
+      if (e.key === 'ArrowLeft') a.x -= passo;
+      else if (e.key === 'ArrowRight') a.x += passo;
+      else if (e.key === 'ArrowUp') a.y -= passo;
+      else if (e.key === 'ArrowDown') a.y += passo;
+      else if (e.key === '+' || e.key === '=') a.s += 0.02 * passo;
+      else if (e.key === '-' || e.key === '_') a.s -= 0.02 * passo;
+      else if (e.key === 'r' || e.key === 'R') a.r = Math.round((a.r + (e.shiftKey ? -90 : 90)) / 90) * 90;
+      else mudou = false;
+      if (!mudou) return;
+      e.preventDefault();
+      f.ajuste = Layout.normalizar(a);
+      aplicarAjuste(f.ajuste);
+      guardarAjuste(fid, f.ajuste, false);
+      atualizarEtiquetaAjustada(fid);
+    });
+  }
+
+  function atualizarEtiquetaAjustada(id) {
+    var b = document.querySelector('.mini-btn[data-id="' + id + '"]');
+    var f = fotoPorId(id);
+    if (!b || !f) return;
+    var tem = b.querySelector('.ajustada');
+    var padrao = !fotoMexida(f);
+    if (padrao && tem) tem.remove();
+    if (!padrao && !tem) {
+      var s = document.createElement('span');
+      s.className = 'ajustada';
+      s.textContent = 'ajustada';
+      b.querySelector('b').after(s);
+    }
+  }
+
+  // ---------- 4. Fila de impressão ----------
+  function itemDaFila(id) {
+    return { id: id, copias: qtdFinal(id), qualidade: qualDe(id) };
+  }
+
+  // Monta a fila a partir do pedido. Se já saiu alguma folha, guarda o que já saiu
+  // e só refaz o que falta (para não imprimir de novo o que já está pronto).
+  function montarFila(recomecar) {
+    var comecou = S.folhasProntas > 0 || S.trabalhoPendente;
+    if (recomecar || !comecou) {
+      var antiga = S.fila.filter(function (it) { return S.sel.indexOf(it.id) >= 0; }).map(function (it) { return it.id; });
+      S.sel.forEach(function (id) { if (antiga.indexOf(id) < 0) antiga.push(id); });
+      S.fila = antiga.map(itemDaFila);
+      S.feitas = 0;
+      S.folhaAtual = 0;
+      S.folhasProntas = 0;
+      S.trabalhoPendente = false;
+      S.documento = '';
+      S.estado = 'parado';
+      S.alerta = '';
+      return;
+    }
+    var feitos = S.fila.slice(0, S.feitas);
+    var atual = (S.folhaAtual > 0 || S.trabalhoPendente) ? S.fila[S.feitas] : null;
+    var jaNaFila = feitos.map(function (it) { return it.id; });
+    if (atual) {
+      atual = Object.assign({}, atual, { copias: Math.max(qtdFinal(atual.id), S.folhaAtual + (S.trabalhoPendente ? 1 : 0)), qualidade: qualDe(atual.id) });
+      jaNaFila.push(atual.id);
+    }
+    var resto = S.fila.slice(S.feitas + (atual ? 1 : 0)).map(function (it) { return it.id; })
+      .filter(function (id) { return S.sel.indexOf(id) >= 0 && jaNaFila.indexOf(id) < 0; });
+    S.sel.forEach(function (id) { if (resto.indexOf(id) < 0 && jaNaFila.indexOf(id) < 0) resto.push(id); });
+    S.fila = feitos.concat(atual ? [atual] : []).concat(resto.map(itemDaFila));
+    if (S.estado === 'fim' && S.feitas < S.fila.length) S.estado = 'parado';
+  }
+
+  function totalFila() {
+    return S.fila.reduce(function (s, it) { return s + it.copias; }, 0);
+  }
+
+  function faltam() {
+    return Math.max(0, totalFila() - S.folhasProntas);
+  }
+
+  function renderImp() {
+    var total = totalFila();
+    var rodando = S.estado === 'rodando';
+    var fim = S.estado === 'fim';
+    var linhas = S.fila.map(function (it, i) {
+      if (i < S.feitas) return '';
+      var f = fotoPorId(it.id);
+      var agora = i === S.feitas && (rodando || S.trabalhoPendente || S.folhaAtual > 0);
+      var etiqueta = agora
+        ? '<span class="etiqueta agora">' + (rodando ? 'Imprimindo ' : 'Parou na ') + 'folha ' + Math.min(S.folhaAtual + 1, it.copias) + ' de ' + it.copias + '</span>'
+        : '<span class="etiqueta">' + (i === S.feitas ? 'Próxima' : 'Na fila') + '</span>';
+      var ajustada = f && !Layout.ehFolha(f.forma) ? ' · ' + esc(Layout.descreverForma(f.forma)) : (f && !Layout.ehPadrao(f.ajuste) ? ' · <span class="ajustada">ajustada</span>' : '');
+      var controles = agora ? '' :
+        '<span class="fila-qtd"><button class="qtd-btn p" data-acao="filaMenos" data-i="' + i + '" aria-label="Uma folha a menos">−</button>' +
+        '<b aria-live="polite">' + it.copias + '</b>' +
+        '<button class="qtd-btn p" data-acao="filaMais" data-i="' + i + '" aria-label="Uma folha a mais">+</button></span>' +
+        '<button class="tirar" data-acao="filaTirar" data-i="' + i + '" aria-label="Tirar da fila" title="Tirar da fila">' + IC.x + '</button>';
+      return '<li class="fila-item' + (agora ? ' travado' : '') + '" data-id="' + it.id + '"' + (agora ? ' data-travado="1"' : '') + '>' +
+        '<span class="alca-fila" aria-hidden="true">' + (agora ? '' : IC.pontos) + '</span>' +
+        '<span class="pos">' + (i + 1) + '</span><span class="mini">' + mini(it.id) + '</span>' +
+        '<span class="txt"><b title="' + esc(f ? f.nome : '') + '">' + esc(f ? f.nome : 'Foto apagada') + '</b><small>' + plural(it.copias, 'folha', 'folhas') + ' · ' + nomeQual(it.qualidade) + ajustada + '</small></span>' +
+        controles + etiqueta + '</li>';
+    }).join('');
+    var jaSairam = S.feitas > 0 && !fim
+      ? '<div class="ja-saiu">✓ ' + plural(S.feitas, 'foto já saiu', 'fotos já saíram') + ' inteira' + (S.feitas === 1 ? '' : 's') + '</div>' : '';
+
+    var titulo;
+    if (fim) titulo = '<div class="pronto"><span class="ok">' + IC.ok + '</span><h3>Pedido pronto!</h3></div>';
+    else if (rodando) titulo = '<h3>Imprimindo</h3>';
+    else if (S.estado === 'sem-papel') titulo = '<h3>Esperando papel</h3>';
+    else if (S.estado === 'erro') titulo = '<h3>Parado</h3>';
+    else titulo = '<h3>' + (S.folhasProntas ? 'Pausado' : 'Pronto para imprimir') + '</h3>';
+
+    var alerta = '';
+    if (S.estado === 'sem-papel') {
+      alerta = '<div class="alerta-papel" role="alert"><b>Acabou o papel</b><span>Coloque mais papel na impressora e clique em <strong>Imprimir o que está na fila</strong>. O app continua da folha onde parou.</span></div>';
+    } else if (S.estado === 'erro') {
+      alerta = '<div class="alerta-papel alerta-erro" role="alert"><b>A impressão parou</b><span>' + esc(S.alerta) + ' Depois clique em <strong>Imprimir o que está na fila</strong>.</span></div>';
+    } else if (rodando && S.demorando) {
+      alerta = '<div class="alerta-papel" role="status"><b>Está demorando</b><span>Veja se acabou o papel ou se a impressora está piscando. Se estiver, coloque papel e aperte o botão dela. O app continua esperando.</span></div>';
+    }
+
+    var texto = fim ? 'Tudo impresso. O pedido ficou guardado em “Pedidos anteriores”.'
+      : (rodando ? 'Quando uma folha termina, a próxima começa sozinha. As fotos que ainda vão sair podem mudar de lugar.'
+        : 'Segure uma foto e arraste para mudar a ordem. Começa pela de cima.');
+    var listaHtml = fim
+      ? '<div class="vazio"><b>Todas as ' + plural(S.fila.length, 'foto', 'fotos') + ' foram impressas.</b><span>' + plural(total, 'folha', 'folhas') + ' no total.</span></div>'
+      : '<ol class="fila" id="fila">' + linhas + '</ol>';
+
+    conteudo.innerHTML =
+      '<div class="imp"><section class="fila-col"><div class="titulo-linha"><h2>Fila de impressão</h2><span>Segure uma foto e arraste para cima ou para baixo</span></div>' +
+      jaSairam + listaHtml + '</section>' +
+      '<aside class="status" aria-live="polite">' + titulo +
+      '<div style="font-size:19px"><strong>' + S.folhasProntas + '</strong> de <strong>' + total + '</strong> folhas</div>' +
+      '<div class="barra"><div style="width:' + (total ? Math.round(S.folhasProntas / total * 100) : 0) + '%"></div></div>' +
+      alerta + '<p class="nota">' + texto + '</p>' +
+      '<div class="dica" style="margin-top:auto">A4 papel arroz · ' + esc(S.impressoraFila || nomeImpressora() || 'sem impressora') + '</div></aside></div>';
+
+    if (fim) {
+      rodape.innerHTML = '<button class="btn btn-branco" data-acao="repetir">Imprimir tudo de novo</button><button class="btn btn-azul" data-acao="novoPedido">Novo pedido</button>';
+    } else if (rodando) {
+      rodape.innerHTML = '<span class="info" style="color:var(--texto-2)">' + (S.pedirPausa ? 'Vai parar quando esta folha terminar…' : 'Imprimindo… dá para pausar a qualquer momento.') + '</span>' +
+        '<button class="btn btn-forte" data-acao="pausar"' + (S.pedirPausa ? ' disabled' : '') + '>Pausar</button>';
+    } else {
+      var comecou = S.folhasProntas > 0 || S.trabalhoPendente;
+      var txt = S.estado === 'sem-papel' || S.estado === 'erro' ? 'Imprimir o que está na fila' : (comecou ? 'Continuar' : 'Começar a imprimir');
+      rodape.innerHTML = '<button class="btn btn-branco" data-acao="irPrev">← Voltar à prévia</button>' +
+        '<div class="rodape-imp">' + (comecou ? '<button class="btn btn-branco" data-acao="recomecar">Imprimir tudo de novo</button>' : '') +
+        '<button class="btn btn-verde" data-acao="imprimir"' + (S.fila.length > S.feitas ? '' : ' disabled') + '>' + IC.impressora + esc(txt) + '</button></div>';
+    }
+    montarArrasteFila();
+  }
+
+  function montarArrasteFila() {
+    var lista = document.getElementById('fila');
+    if (!lista) return;
+    lista.querySelectorAll('.fila-item').forEach(function (li) {
+      if (li.getAttribute('data-travado')) return;
+      li.addEventListener('pointerdown', function (e) {
+        if (e.button !== 0 || e.target.closest('button')) return;
+        e.preventDefault();
+        try { li.setPointerCapture(e.pointerId); } catch (err) { /* ok */ }
+        var r = lista.getBoundingClientRect();
+        var z = r.width / (lista.offsetWidth || 1);
+        var passo = li.offsetHeight + 10;
+        var y0 = e.clientY;
+        S.arrastando = true;
+        li.classList.add('arrastado');
+        function mexer(ev) {
+          var dy = (ev.clientY - y0) / z;
+          var prox = li.nextElementSibling;
+          var ant = li.previousElementSibling;
+          if (dy > passo / 2 && prox) { lista.insertBefore(prox, li); y0 += passo * z; dy -= passo; }
+          else if (dy < -passo / 2 && ant && !ant.getAttribute('data-travado')) { lista.insertBefore(li, ant); y0 -= passo * z; dy += passo; }
+          li.style.transform = 'translateY(' + dy + 'px)';
+          var lr = lista.getBoundingClientRect();
+          if (ev.clientY < lr.top + 30) lista.scrollTop -= 12;
+          else if (ev.clientY > lr.bottom - 30) lista.scrollTop += 12;
+        }
+        function soltar() {
+          li.removeEventListener('pointermove', mexer);
+          li.removeEventListener('pointerup', soltar);
+          li.removeEventListener('pointercancel', soltar);
+          li.classList.remove('arrastado');
+          li.style.transform = '';
+          var ordem = Array.prototype.map.call(lista.querySelectorAll('.fila-item'), function (x) { return x.getAttribute('data-id'); });
+          var porId = {};
+          S.fila.forEach(function (it, i) { if (i >= S.feitas) porId[it.id] = it; });
+          S.fila = S.fila.slice(0, S.feitas).concat(ordem.map(function (id) { return porId[id]; }).filter(Boolean));
+          S.arrastando = false;
+          S.renderPendente = false;
+          render();
+        }
+        li.addEventListener('pointermove', mexer);
+        li.addEventListener('pointerup', soltar);
+        li.addEventListener('pointercancel', soltar);
+      });
+    });
+  }
+
+  // Espera a folha sair. Responde 'ok', 'sem-papel', 'erro' ou 'incerto' (não deu para ler a impressora).
+  async function esperarImpressora(jaEstavaNaFila) {
+    var inicio = Date.now();
+    var viu = !!jaEstavaNaFila;
+    var avisouDemora = false;
+    var falhas = 0;
+    for (;;) {
+      var r = await api.estadoImpressora(S.impressoraDoc || S.impressoraFila, S.documento);
+      var st = r && r.ok ? r.valor : { estado: 'desconhecido', temTrabalho: false, suportado: true };
+      if (st.suportado === false) { await dormir(1500); return { estado: 'ok' }; }
+      if (st.estado === 'desconhecido') {
+        falhas++;
+        if (falhas >= 4) return { estado: 'incerto', mensagem: 'Não consegui ver se a impressora terminou a folha.' };
+        await dormir(2500);
+        continue;
+      }
+      falhas = 0;
+      S.estadoImp = st;
+      renderChip();
+      if (st.estado === 'sem-papel' || st.estado === 'erro' || st.estado === 'desligada') {
+        // Logo depois de clicar em "Imprimir o que está na fila", o Windows ainda pode estar mostrando
+        // o aviso antigo de falta de papel. Durante um tempo o app ignora o aviso e segue imprimindo.
+        if (Date.now() < (S.ignorarAvisoAte || 0)) { await dormir(2000); continue; }
+        return { estado: st.estado === 'sem-papel' ? 'sem-papel' : 'erro', mensagem: st.mensagem };
+      }
+      if (st.temTrabalho) viu = true;
+      var passou = Date.now() - inicio;
+      if (!st.temTrabalho && (viu || passou > 8000)) return { estado: 'ok' };
+      if (!avisouDemora && passou > 180000) { avisouDemora = true; S.demorando = true; render(); }
+      await dormir(2000);
+    }
+  }
+
+  // Ao continuar depois de um problema: a folha que estava saindo ainda está na fila do Windows?
+  async function conferirFolhaPendente(retomando) {
+    if (!S.trabalhoPendente) return 'nada';
+    var r = await api.estadoImpressora(S.impressoraDoc || S.impressoraFila, S.documento);
+    var st = r && r.ok ? r.valor : null;
+    if (st && st.suportado !== false && st.estado !== 'desconhecido' && st.temTrabalho) {
+      // Continuando depois de faltar papel: a folha que estava parada sai da fila do Windows
+      // e é mandada de novo, continuando da mesma folha.
+      if (retomando && (st.trabalhoComErro || st.estado === 'sem-papel' || st.estado === 'erro')) {
+        await api.cancelarFolha(S.impressoraDoc || S.impressoraFila, S.documento);
+        return 'reimprimir';
+      }
+      return 'esperar';
+    }
+    var item = S.fila[S.feitas];
+    var f = item ? fotoPorId(item.id) : null;
+    var saiu = await perguntar('A folha saiu certinha?',
+      'A folha ' + (S.folhaAtual + 1) + ' de ' + (item ? item.copias : 1) + ' da foto “' + (f ? f.nome : '') + '” estava sendo impressa quando parou.',
+      'Sim, saiu certinha', 'Não, imprimir de novo');
+    if (saiu === null) return 'cancelar';
+    return saiu ? 'saiu' : 'reimprimir';
+  }
+
+  function contarFolhaPronta() {
+    var item = S.fila[S.feitas];
+    S.trabalhoPendente = false;
+    S.documento = '';
+    S.folhaAtual++;
+    S.folhasProntas++;
+    if (item && S.folhaAtual >= item.copias) { S.feitas++; S.folhaAtual = 0; }
+  }
+
+  async function rodarFila() {
+    if (S.loop) return;
+    var retomando = S.estado === 'sem-papel' || S.estado === 'erro' || S.trabalhoPendente;
+    S.loop = true;
+    S.pedirPausa = false;
+    S.alerta = '';
+    S.ignorarAvisoAte = retomando ? Date.now() + 30000 : 0;
+    try {
+      if (!S.impressoraFila || !(S.folhasProntas || S.trabalhoPendente)) {
+        await atualizarImpressora(true);
+        S.impressoraFila = S.impressora.nome;
+      }
+      if (!S.impressoraFila) { avisar('Nenhuma impressora encontrada. Ligue a impressora e confira em Configurações.', 'erro'); return; }
+      var pendente = await conferirFolhaPendente(retomando);
+      if (pendente === 'cancelar') return;
+      if (pendente === 'saiu') contarFolhaPronta();
+      if (pendente === 'reimprimir') { S.trabalhoPendente = false; S.documento = ''; }
+      var esperarPendente = pendente === 'esperar';
+      while (S.feitas < S.fila.length) {
+        var item = S.fila[S.feitas];
+        if (S.folhaAtual >= item.copias) { S.feitas++; S.folhaAtual = 0; continue; }
+        if (S.pedirPausa && !S.trabalhoPendente) { S.estado = 'parado'; break; }
+        S.estado = 'rodando';
+        S.demorando = false;
+        render();
+        if (!S.trabalhoPendente) {
+          if (!fotoPorId(item.id)) { S.estado = 'erro'; S.alerta = 'Uma foto da fila foi apagada da biblioteca. Tire-a da fila.'; break; }
+          var r = await api.imprimirFolha(item.id, item.qualidade, S.impressoraFila);
+          if (!r || !r.ok) { S.estado = 'erro'; S.alerta = (r && r.erro) || 'A impressora não aceitou a folha.'; break; }
+          S.trabalhoPendente = true;
+          S.documento = r.valor.documento || '';
+          S.impressoraDoc = r.valor.impressora || S.impressoraFila;
+          salvarPedido();
+        }
+        var res = await esperarImpressora(esperarPendente);
+        esperarPendente = false;
+        S.demorando = false;
+        if (res.estado !== 'ok') { S.estado = res.estado === 'sem-papel' ? 'sem-papel' : 'erro'; S.alerta = res.mensagem || ''; break; }
+        contarFolhaPronta();
+        salvarPedido();
+      }
+      if (S.feitas >= S.fila.length && S.fila.length) {
+        S.estado = 'fim';
+        guardarNoHistorico();
+      } else if (S.estado === 'rodando') S.estado = 'parado';
+    } finally {
+      S.loop = false;
+      S.pedirPausa = false;
+      salvarPedido();
+      render();
+      atualizarImpressora();
+    }
+  }
+
+  // ---------- pedido guardado e pedidos anteriores ----------
+  var salvarPedidoTimer = null;
+  function salvarPedido() {
+    clearTimeout(salvarPedidoTimer);
+    salvarPedidoTimer = setTimeout(function () {
+      var vazio = !S.sel.length && !S.fila.length;
+      api.salvarPedido(vazio || S.estado === 'fim' ? null : {
+        quando: Date.now(), tela: S.tela, sel: S.sel, qtd: S.qtd, qual: S.qual, fila: S.fila, feitas: S.feitas,
+        folhaAtual: S.folhaAtual, folhasProntas: S.folhasProntas, trabalhoPendente: S.trabalhoPendente,
+        documento: S.documento, impressoraFila: S.impressoraFila, impressoraDoc: S.impressoraDoc
+      });
+    }, 150);
+  }
+
+  function guardarNoHistorico() {
+    var itens = S.fila.map(function (it) {
+      var f = fotoPorId(it.id);
+      return { id: it.id, nome: f ? f.nome : '', copias: it.copias, qualidade: it.qualidade };
+    });
+    api.guardarPedidoAnterior({ quando: Date.now(), itens: itens });
+  }
+
+  function dataCurta(ms) {
+    var d = new Date(ms);
+    return d.toLocaleDateString('pt-BR', { weekday: 'short', day: '2-digit', month: '2-digit' }) + ' às ' + d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  }
+
+  async function abrirAnteriores() {
+    var r = await chamar(api.pedidosAnteriores());
+    if (!r) return;
+    var lista = r.valor || [];
+    var html = lista.length ? lista.map(function (p, i) {
+      var existem = p.itens.filter(function (it) { return fotoPorId(it.id); });
+      var folhas = p.itens.reduce(function (s, it) { return s + it.copias; }, 0);
+      var nomes = p.itens.slice(0, 4).map(function (it) { return it.nome; }).join(', ') + (p.itens.length > 4 ? '…' : '');
+      return '<div class="anterior"><div class="txt"><b>' + esc(dataCurta(p.quando)) + '</b><small>' + plural(p.itens.length, 'foto', 'fotos') + ' · ' + plural(folhas, 'folha', 'folhas') + '</small><small>' + esc(nomes) + '</small></div>' +
+        (existem.length ? '<button class="btn btn-azul" data-m="usar" data-i="' + i + '">Usar de novo</button>' : '<small>Fotos apagadas</small>') + '</div>';
+    }).join('') : '<p class="nota">Ainda não há pedidos impressos. Quando um pedido termina, ele aparece aqui.</p>';
+    abrirModal('<h2>Pedidos anteriores</h2><div class="lista-anteriores">' + html + '</div><div class="botoes"><button class="btn btn-branco" data-m="nao">Fechar</button></div>', 'larga');
+    modalEl.onclick = function (e) {
+      var b = e.target.closest('[data-m]');
+      if (!b && e.target !== modalEl) return;
+      modalEl.onclick = null;
+      fecharModal();
+      if (b && b.getAttribute('data-m') === 'usar') {
+        var p = lista[parseInt(b.getAttribute('data-i'), 10)];
+        S.sel = [];
+        p.itens.forEach(function (it) {
+          if (!fotoPorId(it.id) || S.sel.indexOf(it.id) >= 0) return;
+          S.sel.push(it.id);
+          S.qtd[it.id] = it.copias;
+          S.qual[it.id] = it.qualidade;
+        });
+        S.fila = [];
+        S.folhasProntas = 0;
+        S.feitas = 0;
+        S.folhaAtual = 0;
+        S.trabalhoPendente = false;
+        S.estado = 'parado';
+        var faltando = p.itens.length - S.sel.length;
+        irPara('ped');
+        if (faltando > 0) avisar(plural(faltando, 'foto desse pedido foi apagada', 'fotos desse pedido foram apagadas') + ' e ficou de fora.', 'erro');
+      }
+    };
+  }
+
+  async function retomarPedidoGuardado() {
+    var r = await api.lerPedido();
+    var p = r && r.ok ? r.valor : null;
+    if (!p || !Array.isArray(p.sel)) return;
+    var existe = function (id) { return !!fotoPorId(id); };
+    S.sel = p.sel.filter(existe);
+    S.qtd = p.qtd || {};
+    S.qual = p.qual || {};
+    var fila = (p.fila || []).filter(function (it) { return it && it.id; });
+    var restante = fila.slice(p.feitas || 0).reduce(function (s, it) { return s + it.copias; }, 0) - (p.folhaAtual || 0);
+    if (fila.length && (p.folhasProntas > 0 || p.trabalhoPendente) && restante > 0) {
+      var sim = await perguntar('Continuar o pedido que ficou pela metade?',
+        'O app foi fechado no meio da impressão, ' + dataCurta(p.quando) + '. Já saíram ' + plural(p.folhasProntas || 0, 'folha', 'folhas') + ' e ' + (restante === 1 ? 'falta 1 folha' : 'faltam ' + restante + ' folhas') + '.',
+        'Sim, continuar', 'Não, começar outro');
+      if (sim) {
+        S.fila = fila;
+        S.feitas = p.feitas || 0;
+        S.folhaAtual = p.folhaAtual || 0;
+        S.folhasProntas = p.folhasProntas || 0;
+        S.trabalhoPendente = !!p.trabalhoPendente;
+        S.documento = p.documento || '';
+        S.impressoraFila = p.impressoraFila || '';
+        S.impressoraDoc = p.impressoraDoc || '';
+        S.estado = 'parado';
+        S.tela = 'imp';
+      } else {
+        S.sel = [];
+        S.qtd = {};
+        S.qual = {};
+        api.salvarPedido(null);
+      }
+    }
+  }
+
+  // ---------- janelas ----------
+  function abrirModal(html, classe) {
+    esconderAviso();
+    modalEl.innerHTML = '<div class="modal' + (classe ? ' ' + classe : '') + '" role="dialog" aria-modal="true">' + html + '</div>';
+    modalEl.hidden = false;
+    var primeiro = modalEl.querySelector('input, button.btn-azul, button.btn-perigo, button');
+    if (primeiro) primeiro.focus();
+  }
+  function fecharModal() { modalEl.hidden = true; modalEl.innerHTML = ''; }
+
+  function confirmar(titulo, texto, botao) {
+    return new Promise(function (resolve) {
+      abrirModal('<h2>' + esc(titulo) + '</h2><p>' + esc(texto) + '</p><div class="botoes">' +
+        '<button class="btn btn-branco" data-m="nao">Cancelar</button><button class="btn btn-perigo" data-m="sim">' + esc(botao) + '</button></div>');
+      modalEl.querySelector('[data-m="nao"]').focus();
+      modalEl.onclick = function (e) {
+        var b = e.target.closest('[data-m]');
+        if (!b && e.target !== modalEl) return;
+        modalEl.onclick = null;
+        fecharModal();
+        resolve(!!b && b.getAttribute('data-m') === 'sim');
+      };
+    });
+  }
+
+  // Pergunta com dois botões: responde true (sim), false (não) ou null (fechou).
+  function perguntar(titulo, texto, sim, nao) {
+    return new Promise(function (resolve) {
+      abrirModal('<h2>' + esc(titulo) + '</h2><p>' + esc(texto) + '</p><div class="botoes">' +
+        '<button class="btn btn-branco" data-m="nao">' + esc(nao) + '</button><button class="btn btn-azul" data-m="sim">' + esc(sim) + '</button></div>');
+      modalEl.querySelector('[data-m="sim"]').focus();
+      modalEl.onclick = function (e) {
+        var b = e.target.closest('[data-m]');
+        if (!b && e.target !== modalEl) return;
+        modalEl.onclick = null;
+        fecharModal();
+        resolve(b ? b.getAttribute('data-m') === 'sim' : null);
+      };
+    });
+  }
+
+  function escolherPasta(titulo, ignorarId) {
+    return new Promise(function (resolve) {
+      var opcoes = S.bib.pastas.filter(function (p) { return p.id !== ignorarId; }).map(function (p) {
+        return '<button class="pasta" data-m="pasta" data-id="' + p.id + '">' + IC.pasta + '<span class="nome">' + esc(p.nome) + '</span><span class="qtd">' + p.total + '</span></button>';
+      }).join('');
+      abrirModal('<h2>' + esc(titulo) + '</h2><div class="lista-pastas" style="max-height:50vh">' + (opcoes || '<p class="nota">Não há outra pasta. Crie uma primeiro.</p>') + '</div><div class="botoes"><button class="btn btn-branco" data-m="nao">Cancelar</button></div>');
+      modalEl.onclick = function (e) {
+        var b = e.target.closest('[data-m]');
+        if (!b && e.target !== modalEl) return;
+        modalEl.onclick = null;
+        fecharModal();
+        resolve(b && b.getAttribute('data-m') === 'pasta' ? b.getAttribute('data-id') : null);
+      };
+    });
+  }
+
+  function pedirTexto(titulo, rotulo, valor, botao) {
+    return new Promise(function (resolve) {
+      abrirModal('<h2>' + esc(titulo) + '</h2><form data-m-form><label for="campoModal" style="font-weight:700;display:block;margin-bottom:8px">' + esc(rotulo) + '</label>' +
+        '<input id="campoModal" class="campo" maxlength="60" autocomplete="off" value="' + esc(valor) + '">' +
+        '<div class="botoes"><button type="button" class="btn btn-branco" data-m="nao">Cancelar</button><button type="submit" class="btn btn-azul">' + esc(botao) + '</button></div></form>');
+      var campo = document.getElementById('campoModal');
+      campo.focus();
+      campo.select();
+      var fim = function (v) { modalEl.onclick = null; fecharModal(); resolve(v); };
+      modalEl.querySelector('form').onsubmit = function (e) { e.preventDefault(); fim(campo.value); };
+      modalEl.onclick = function (e) {
+        if (e.target === modalEl || e.target.closest('[data-m="nao"]')) fim(null);
+      };
+    });
+  }
+
+  async function abrirConfig() {
+    await atualizarImpressora(true);
+    var lista = S.impressora.lista || [];
+    var escolhida = S.impressora.nome;
+    var opcoes = lista.length ? lista.map(function (p) {
+      var on = p.name === escolhida;
+      return '<label class="' + (on ? 'on' : '') + '"><input type="radio" name="imp" value="' + esc(p.name) + '"' + (on ? ' checked' : '') + '>' +
+        '<span>' + esc(p.displayName) + (p.isDefault ? ' <small style="color:var(--texto-2)">(padrão do Windows)</small>' : '') + '</span></label>';
+    }).join('') : '<p class="nota">Nenhuma impressora instalada no Windows.</p>';
+    abrirModal('<h2>Configurações</h2>' +
+      '<div><h3 style="font-size:20px;margin-bottom:10px">Impressora</h3><div class="lista-imp" id="listaImp">' + opcoes + '</div></div>' +
+      '<label class="marcar"><input type="checkbox" id="mostrarJanela"' + (S.cfg.mostrarJanela ? ' checked' : '') + '>' +
+      '<span>Mostrar a janela da impressora antes de cada folha<br><small style="color:var(--texto-2)">Deixe desmarcado para imprimir direto, sem perguntas.</small></span></label>' +
+      '<div><h3 style="font-size:20px;margin-bottom:10px">Margem da impressora</h3><div class="lista-imp" id="listaMargem">' +
+      [[3, '3 mm (normal da Epson)'], [5, '5 mm'], [0, 'Sem margem (impressão sem bordas ligada na Epson)']].map(function (o) {
+        var on = margemImp() === o[0];
+        return '<label class="' + (on ? 'on' : '') + '"><input type="radio" name="margem" value="' + o[0] + '"' + (on ? ' checked' : '') + '><span>' + o[1] + '</span></label>';
+      }).join('') + '</div><p class="dica" style="margin-top:8px">É a borda que a impressora não consegue pintar. Em “Como vai sair” ela aparece como uma linha vermelha tracejada.</p></div>' +
+      '<p class="dica">O tipo de papel e outras opções da Epson vêm das <b>Preferências de impressão</b> do Windows. Deixe lá o tipo de papel que vocês usam. A qualidade (Normal, Alta, Máxima) o app escolhe sozinho para cada foto.</p>' +
+      '<div class="atualizar"><h3 style="font-size:20px;margin-bottom:8px">Atualizações</h3>' +
+      '<p class="dica" id="atuTexto" style="margin:0 0 10px">Versão instalada: ' + esc(S.versao || '') + '</p>' +
+      '<div id="atuBotoes"><button class="btn btn-branco" data-m="procurarAtu" style="height:52px;font-size:17px">Procurar atualização</button></div></div>' +
+      '<div class="botoes"><button class="btn btn-branco" data-m="pasta" style="margin-right:auto">Abrir pasta das fotos</button><button class="btn btn-branco" data-m="nao">Cancelar</button><button class="btn btn-azul" data-m="salvar">Salvar</button></div>', 'larga');
+    ['#listaImp', '#listaMargem'].forEach(function (lista) {
+      modalEl.querySelectorAll(lista + ' input').forEach(function (r) {
+        r.addEventListener('change', function () {
+          modalEl.querySelectorAll(lista + ' label').forEach(function (l) { l.classList.toggle('on', l.contains(r) && r.checked); });
+        });
+      });
+    });
+    modalEl.onclick = async function (e) {
+      var b = e.target.closest('[data-m]');
+      if (!b && e.target !== modalEl) return;
+      var acao = b ? b.getAttribute('data-m') : 'nao';
+      if (acao === 'pasta') { api.abrirPastaDados(); return; }
+      if (acao === 'procurarAtu' || acao === 'instalarAtu') { atualizar(acao); return; }
+      if (acao === 'salvar') {
+        var marcada = modalEl.querySelector('#listaImp input:checked');
+        var margem = modalEl.querySelector('#listaMargem input:checked');
+        var r = await chamar(api.salvarConfig({ impressora: marcada ? marcada.value : S.cfg.impressora, mostrarJanela: document.getElementById('mostrarJanela').checked, margem: margem ? Number(margem.value) : margemImp() }));
+        if (r) S.cfg = r.valor;
+      }
+      modalEl.onclick = null;
+      fecharModal();
+      await atualizarImpressora();
+      render();
+    };
+  }
+
+  // Botão "Procurar atualização" nas Configurações.
+  var atualizando = false;
+  async function atualizar(acao) {
+    var texto = document.getElementById('atuTexto');
+    var botoes = document.getElementById('atuBotoes');
+    if (!texto || !botoes || atualizando) return;
+    if (acao === 'procurarAtu') {
+      atualizando = true;
+      texto.textContent = 'Procurando versão nova…';
+      botoes.innerHTML = '';
+      var r = await api.procurarAtualizacao();
+      atualizando = false;
+      if (!r || !r.ok) {
+        texto.textContent = (r && r.erro) || 'Não deu para procurar agora.';
+        botoes.innerHTML = '<button class="btn btn-branco" data-m="procurarAtu" style="height:52px;font-size:17px">Tentar de novo</button>';
+        return;
+      }
+      if (!r.valor.temNova) {
+        texto.textContent = 'Você já tem a versão mais nova (' + r.valor.atual + ').';
+        botoes.innerHTML = '<button class="btn btn-branco" data-m="procurarAtu" style="height:52px;font-size:17px">Procurar de novo</button>';
+        return;
+      }
+      texto.innerHTML = 'Tem uma versão nova: <b>' + esc(r.valor.nova) + '</b> (você está com a ' + esc(r.valor.atual) + ').' +
+        (r.valor.notas ? '<br><span style="white-space:pre-line">' + esc(r.valor.notas) + '</span>' : '');
+      botoes.innerHTML = '<button class="btn btn-azul" data-m="instalarAtu" style="height:52px;font-size:17px">Atualizar agora</button>';
+      return;
+    }
+    if (S.loop) { avisar('Espere a impressão terminar (ou pause) para atualizar.'); return; }
+    atualizando = true;
+    texto.textContent = 'Baixando a versão nova… pode levar um minutinho.';
+    botoes.innerHTML = '';
+    var i = await api.instalarAtualizacao();
+    if (!i || !i.ok) {
+      atualizando = false;
+      texto.textContent = (i && i.erro) || 'Não deu para atualizar agora.';
+      botoes.innerHTML = '<button class="btn btn-branco" data-m="procurarAtu" style="height:52px;font-size:17px">Tentar de novo</button>';
+      return;
+    }
+    texto.textContent = 'Pronto! O app vai fechar e abrir de novo já na versão ' + i.valor.nova + '. Suas fotos e o pedido continuam lá.';
+    clearTimeout(salvarPedidoTimer);
+    var vazio = !S.sel.length && !S.fila.length;
+    await api.salvarPedido(vazio || S.estado === 'fim' ? null : {
+      quando: Date.now(), tela: S.tela, sel: S.sel, qtd: S.qtd, qual: S.qual, fila: S.fila, feitas: S.feitas,
+      folhaAtual: S.folhaAtual, folhasProntas: S.folhasProntas, trabalhoPendente: S.trabalhoPendente,
+      documento: S.documento, impressoraFila: S.impressoraFila, impressoraDoc: S.impressoraDoc
+    });
+    setTimeout(function () { api.reiniciarApp(); }, 2500);
+  }
+
+  // ---------- ações ----------
+  var acoes = {
+    abrirConfig: function () { if (!S.loop) abrirConfig(); else avisar('Pause a impressão para mudar as configurações.'); },
+    irPasso: function (el) {
+      var t = el.getAttribute('data-id');
+      if (t === 'lib') acoes.irLib();
+      else if (t === 'ped') acoes.irPedido();
+      else if (t === 'prev') acoes.irPrev();
+    },
+    anteriores: function () { abrirAnteriores(); },
+    maisOpcoes: async function () {
+      var p = pastaPorId(S.pasta);
+      if (!p) return;
+      var selAqui = S.sel.filter(function (id) { var f = fotoPorId(id); return f && f.pastaId === S.pasta; });
+      abrirModal('<h2>' + esc(p.nome) + '</h2><div class="lista-acoes">' +
+        (selAqui.length ? '<button class="btn btn-branco" data-m="mover">Mover ' + plural(selAqui.length, 'foto escolhida', 'fotos escolhidas') + ' para outra pasta</button>' : '') +
+        '<button class="btn btn-branco" data-m="renomear">Renomear a pasta</button>' +
+        '<div class="separador"></div>' +
+        (selAqui.length ? '<button class="btn btn-branco perigo" data-m="apagarFotos">Apagar ' + plural(selAqui.length, 'foto escolhida', 'fotos escolhidas') + '</button>' : '') +
+        '<button class="btn btn-branco perigo" data-m="apagarPasta">Apagar a pasta inteira</button></div>' +
+        '<div class="botoes"><button class="btn btn-branco" data-m="nao">Fechar</button></div>');
+      modalEl.onclick = async function (e) {
+        var b = e.target.closest('[data-m]');
+        if (!b && e.target !== modalEl) return;
+        modalEl.onclick = null;
+        fecharModal();
+        var m = b ? b.getAttribute('data-m') : 'nao';
+        if (m === 'renomear') acoes.renomearPasta();
+        else if (m === 'apagarPasta') acoes.apagarPasta();
+        else if (m === 'apagarFotos') acoes.apagarFotos();
+        else if (m === 'mover') {
+          var destino = await escolherPasta('Mover para qual pasta?', S.pasta);
+          if (!destino) return;
+          var r = await chamar(api.moverFotos(selAqui, destino));
+          if (r) { await recarregarBiblioteca(); render(); avisar(plural(r.valor, 'foto movida', 'fotos movidas') + ' para “' + pastaPorId(destino).nome + '”.'); }
+        }
+      };
+    },
+    abrirPasta: function (el) { S.pasta = el.getAttribute('data-id'); S.criandoPasta = false; render(); },
+    novaPasta: function () { S.criandoPasta = true; S.nomeNova = ''; render(); },
+    cancelarPasta: function () { S.criandoPasta = false; render(); },
+    renomearPasta: async function () {
+      var p = pastaPorId(S.pasta);
+      if (!p) return;
+      var nome = await pedirTexto('Renomear pasta', 'Novo nome', p.nome, 'Salvar');
+      if (nome == null) return;
+      var r = await chamar(api.renomearPasta(p.id, nome));
+      if (r) { await recarregarBiblioteca(); render(); }
+    },
+    apagarPasta: async function () {
+      var p = pastaPorId(S.pasta);
+      if (!p) return;
+      var ok = await confirmar('Apagar a pasta?', 'A pasta “' + p.nome + '” e ' + plural(p.total, 'foto guardada nela', 'fotos guardadas nela') + ' vão sair do app. As fotos originais no computador continuam onde estavam.', 'Apagar pasta');
+      if (!ok) return;
+      var r = await chamar(api.excluirPasta(p.id));
+      if (r) { S.pasta = null; await recarregarBiblioteca(); render(); avisar('Pasta apagada.'); }
+    },
+    marcarFoto: function (el) {
+      var id = el.getAttribute('data-id');
+      var i = S.sel.indexOf(id);
+      if (i >= 0) S.sel.splice(i, 1);
+      else { S.sel.push(id); if (S.qtd[id] == null) S.qtd[id] = 1; }
+      render();
+    },
+    escolherTodas: function () {
+      S.bib.fotos.forEach(function (f) {
+        if (f.pastaId === S.pasta && S.sel.indexOf(f.id) < 0) { S.sel.push(f.id); if (S.qtd[f.id] == null) S.qtd[f.id] = 1; }
+      });
+      render();
+    },
+    limparEscolha: function () { S.sel = []; render(); },
+    apagarFotos: async function () {
+      var ids = S.sel.filter(function (id) { var f = fotoPorId(id); return f && f.pastaId === S.pasta; });
+      if (!ids.length) return;
+      var ok = await confirmar('Apagar fotos?', plural(ids.length, 'foto escolhida vai', 'fotos escolhidas vão') + ' sair do app. As fotos originais no computador continuam onde estavam.', 'Apagar');
+      if (!ok) return;
+      var r = await chamar(api.removerFotos(ids));
+      if (r) { await recarregarBiblioteca(); render(); avisar(plural(ids.length, 'foto apagada', 'fotos apagadas') + '.'); }
+    },
+    escolherArquivos: async function () {
+      var r = await chamar(api.escolherArquivos());
+      if (r && r.valor.length) importarCaminhos(r.valor);
+    },
+    irLib: function () { irPara('lib'); },
+    irPedido: function () { if (S.sel.length) irPara('ped'); },
+    irPrev: function () {
+      if (S.loop) return;
+      if (!S.sel.length) { irPara('lib'); return; }
+      S.sel.forEach(function (id) { if (!qtdNum(id)) S.qtd[id] = 1; });
+      irPara('prev');
+    },
+    irImp: function () { montarFila(); irPara('imp'); },
+    menos: function (el) { var id = el.getAttribute('data-id'); S.qtd[id] = Math.max(1, qtdFinal(id) - 1); render(); },
+    mais: function (el) { var id = el.getAttribute('data-id'); S.qtd[id] = Math.min(999, qtdNum(id) + 1); render(); },
+    tirarDoPedido: function (el) {
+      var id = el.getAttribute('data-id');
+      S.sel = S.sel.filter(function (x) { return x !== id; });
+      if (!S.sel.length) irPara('lib'); else render();
+    },
+    qualFoto: function (el) { S.qual[el.getAttribute('data-id')] = el.getAttribute('data-q'); render(); },
+    qualidadeTodas: async function (el) {
+      var q = el.getAttribute('data-id');
+      S.sel.forEach(function (id) { S.qual[id] = q; });
+      render();
+      var r = await chamar(api.salvarConfig({ qualidade: q }));
+      if (r) S.cfg = r.valor;
+    },
+    focar: function (el) { S.foco = el.getAttribute('data-id'); S.molduraVisivel = true; render(); },
+    original: async function () {
+      var id = S.foco;
+      var f = fotoPorId(id);
+      if (!fotoMexida(f)) return;
+      var ok = await perguntar('Voltar a foto como veio?', 'O formato e o ajuste de tamanho, posição e giro desta foto vão ser desfeitos.', 'Sim, voltar', 'Cancelar');
+      if (!ok) return;
+      mudarForma({ tipo: 'folha' }, Layout.BASE);
+    },
+    formaTipo: function (el) {
+      var f = fotoPorId(S.foco);
+      if (!f) return;
+      var tipo = el.getAttribute('data-id');
+      var atual = Layout.normalizarForma(f.forma);
+      if (atual.tipo === tipo) return;
+      var d = Layout.FORMAS[tipo];
+      var nova = { tipo: tipo };
+      if (tipo !== 'folha') {
+        var mesmoJeito = atual.tipo !== 'folha' && d.igual === Layout.FORMAS[atual.tipo].igual;
+        nova = { tipo: tipo, w: mesmoJeito ? atual.w : d.w, h: mesmoJeito ? atual.h : d.h, qtd: atual.tipo !== 'folha' ? atual.qtd : 1, linha: atual.linha === true };
+      }
+      mudarForma(nova, Layout.BASE);
+    },
+    formaMais: function (el) { var c = el.getAttribute('data-id'); var fm = formaDoFoco(); mudarTamanho(c, Math.floor(fm[c] / 5) * 5 + 5); },
+    formaMenos: function (el) { var c = el.getAttribute('data-id'); var fm = formaDoFoco(); mudarTamanho(c, Math.ceil(fm[c] / 5) * 5 - 5); },
+    formaAtalho: function (el) { mudarTamanho('w', parseFloat(el.getAttribute('data-id')) * 10); },
+    formaQtdMais: function () { var fm = formaDoFoco(); fm.qtd++; mudarForma(fm); },
+    formaQtdMenos: function () { var fm = formaDoFoco(); fm.qtd--; mudarForma(fm); },
+    formaEncher: function () { var fm = formaDoFoco(); fm.qtd = Layout.cabem(fm.w, fm.h); mudarForma(fm); },
+    imprimir: function () { rodarFila(); },
+    pausar: function () { S.pedirPausa = true; render(); },
+    recomecar: async function () {
+      var ok = await confirmar('Imprimir tudo de novo?', 'A contagem volta para o começo e TODAS as fotos da fila serão impressas de novo, inclusive as que já saíram.', 'Imprimir tudo de novo');
+      if (ok) { S.impressoraFila = ''; montarFila(true); render(); }
+    },
+    repetir: function () { S.impressoraFila = ''; montarFila(true); render(); },
+    filaMais: function (el) { var it = S.fila[parseInt(el.getAttribute('data-i'), 10)]; if (it) { it.copias = Math.min(999, it.copias + 1); S.qtd[it.id] = it.copias; render(); } },
+    filaMenos: function (el) { var it = S.fila[parseInt(el.getAttribute('data-i'), 10)]; if (it && it.copias > 1) { it.copias--; S.qtd[it.id] = it.copias; render(); } },
+    filaTirar: async function (el) {
+      var i = parseInt(el.getAttribute('data-i'), 10);
+      var it = S.fila[i];
+      if (!it || i < S.feitas) return;
+      var f = fotoPorId(it.id);
+      var ok = await confirmar('Tirar da fila?', '“' + (f ? f.nome : 'Foto') + '” não vai ser impressa neste pedido.', 'Tirar da fila');
+      if (!ok) return;
+      S.fila.splice(i, 1);
+      S.sel = S.sel.filter(function (x) { return x !== it.id; });
+      if (S.feitas >= S.fila.length && S.folhasProntas > 0) { S.estado = 'fim'; guardarNoHistorico(); }
+      render();
+    },
+    novoPedido: function () {
+      S.sel = [];
+      S.qtd = {};
+      S.qual = {};
+      S.fila = [];
+      S.feitas = 0;
+      S.folhaAtual = 0;
+      S.folhasProntas = 0;
+      S.trabalhoPendente = false;
+      S.documento = '';
+      S.impressoraFila = '';
+      S.estado = 'parado';
+      api.salvarPedido(null);
+      irPara('lib');
+    }
+  };
+
+  document.addEventListener('click', function (e) {
+    var el = e.target.closest('[data-acao]');
+    if (!el || el.disabled) return;
+    var fn = acoes[el.getAttribute('data-acao')];
+    if (fn) fn(el);
+  });
+
+  document.addEventListener('submit', async function (e) {
+    var form = e.target.closest('[data-form="novaPasta"]');
+    if (!form) return;
+    e.preventDefault();
+    var r = await chamar(api.criarPasta(S.nomeNova));
+    if (!r) return;
+    S.criandoPasta = false;
+    S.nomeNova = '';
+    await recarregarBiblioteca();
+    S.pasta = r.valor.id;
+    render();
+  });
+
+  document.addEventListener('input', function (e) {
+    if (e.target.id === 'nomePasta') { S.nomeNova = e.target.value; return; }
+    var id = e.target.getAttribute('data-qtd');
+    if (id) {
+      var v = e.target.value.replace(/[^0-9]/g, '').slice(0, 3);
+      if (v !== e.target.value) e.target.value = v;
+      S.qtd[id] = v === '' ? '' : Math.min(999, parseInt(v, 10));
+      atualizarTotal();
+    }
+  });
+
+  // Ferramentas de formato: medida digitada em cm e a linha de recorte.
+  document.addEventListener('change', function (e) {
+    var campo = e.target.getAttribute && e.target.getAttribute('data-forma-campo');
+    if (campo) {
+      var cmTxt = String(e.target.value).replace(',', '.').replace(/[^0-9.]/g, '');
+      var v = parseFloat(cmTxt);
+      if (isFinite(v) && v > 0) mudarTamanho(campo, v * 10); else render();
+      return;
+    }
+    if (e.target.hasAttribute && e.target.hasAttribute('data-forma-linha')) {
+      var fm = formaDoFoco();
+      fm.linha = e.target.checked;
+      mudarForma(fm);
+    }
+  });
+
+  document.addEventListener('focusin', function (e) {
+    if (e.target.classList && e.target.classList.contains('cm-input')) setTimeout(function () { e.target.select(); }, 0);
+    if (e.target.getAttribute && e.target.getAttribute('data-qtd')) setTimeout(function () { e.target.select(); }, 0);
+  });
+  document.addEventListener('focusout', function (e) {
+    var id = e.target.getAttribute && e.target.getAttribute('data-qtd');
+    if (id && !qtdNum(id)) { S.qtd[id] = 1; e.target.value = '1'; atualizarTotal(); }
+  });
+
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') {
+      if (!modalEl.hidden) { modalEl.dispatchEvent(new MouseEvent('click', { bubbles: true })); return; }
+      if (S.criandoPasta) { S.criandoPasta = false; render(); }
+    }
+    if (e.key === 'Enter' && e.target.getAttribute && (e.target.getAttribute('data-qtd') || e.target.getAttribute('data-forma-campo'))) e.target.blur();
+  });
+
+  // Arrastar arquivos do Windows para o app.
+  var contadorArraste = 0;
+  function temArquivos(e) { return e.dataTransfer && Array.prototype.indexOf.call(e.dataTransfer.types || [], 'Files') >= 0; }
+  document.addEventListener('dragover', function (e) {
+    if (!temArquivos(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = S.tela === 'lib' && S.pasta ? 'copy' : 'none';
+  });
+  document.addEventListener('dragenter', function (e) {
+    if (!temArquivos(e) || S.tela !== 'lib') return;
+    contadorArraste++;
+    var area = document.getElementById('areaSoltar');
+    if (area) area.classList.add('arrastando');
+  });
+  document.addEventListener('dragleave', function (e) {
+    if (!temArquivos(e)) return;
+    contadorArraste = Math.max(0, contadorArraste - 1);
+    if (!contadorArraste) { var area = document.getElementById('areaSoltar'); if (area) area.classList.remove('arrastando'); }
+  });
+  document.addEventListener('drop', function (e) {
+    if (!temArquivos(e)) return;
+    e.preventDefault();
+    contadorArraste = 0;
+    var area = document.getElementById('areaSoltar');
+    if (area) area.classList.remove('arrastando');
+    if (S.tela !== 'lib') { avisar('Para adicionar fotos, volte para a tela Fotos.'); return; }
+    var caminhos = Array.prototype.map.call(e.dataTransfer.files || [], function (f) { return api.caminhoDoArquivo(f); });
+    importarCaminhos(caminhos);
+  });
+
+  window.addEventListener('resize', function () {
+    if (S.tela === 'prev' && !S.arrastando && !(document.activeElement && document.activeElement.classList.contains('cm-input'))) render();
+  });
+
+  // Confere a impressora de tempos em tempos, quando não está imprimindo.
+  setInterval(function () { if (!S.loop && document.visibilityState === 'visible') atualizarImpressora(); }, 20000);
+
+  // ---------- início ----------
+  (async function iniciar() {
+    var c = await api.obterConfig();
+    if (c && c.ok) S.cfg = c.valor;
+    var v = api.versaoApp ? await api.versaoApp() : null;
+    if (v && v.ok) S.versao = v.valor;
+    await recarregarBiblioteca();
+    await retomarPedidoGuardado();
+    render();
+    atualizarImpressora();
+  })();
+
+  // Fechar o app: se tem impressão no meio, confirma antes. O pedido fica guardado para continuar depois.
+  api.aoPedirFechar(async function () {
+    var falta = S.fila.length && S.estado !== 'fim' && (S.folhasProntas > 0 || S.loop) ? faltam() : 0;
+    if (S.loop || falta > 0) {
+      var ok = await confirmar('Fechar o app?', (S.loop ? 'A impressão está em andamento. ' : '') + (falta === 1 ? 'Ainda falta 1 folha.' : 'Ainda faltam ' + falta + ' folhas.') + ' O pedido fica guardado e, quando abrir o app de novo, dá para continuar de onde parou.', 'Fechar mesmo assim');
+      if (!ok) return;
+    }
+    clearTimeout(salvarPedidoTimer);
+    var vazio = !S.sel.length && !S.fila.length;
+    await api.salvarPedido(vazio || S.estado === 'fim' ? null : {
+      quando: Date.now(), tela: S.tela, sel: S.sel, qtd: S.qtd, qual: S.qual, fila: S.fila, feitas: S.feitas,
+      folhaAtual: S.folhaAtual, folhasProntas: S.folhasProntas, trabalhoPendente: S.trabalhoPendente,
+      documento: S.documento, impressoraFila: S.impressoraFila, impressoraDoc: S.impressoraDoc
+    });
+    api.fecharJanela();
+  });
+
+  // Para os testes automáticos.
+  window.__estado = S;
+})();

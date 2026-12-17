@@ -1,0 +1,28 @@
+{
+  "name": "impressao-facil",
+  "version": "1.1.0",
+  "description": "Imprime fotos A4 direto na impressora, com biblioteca de pastas e fila",
+  "main": "src/inicio.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test \"test/*.test.js\"",
+    "pacote-windows": "node ferramentas/pacote-windows.js",
+    "pacote-windows-electron-packager": "electron-packager . ImpressaoFacil --platform=win32 --arch=x64 --out=dist --overwrite --asar --ignore=\"^/(dist|test|ferramentas|demo)\" --app-copyright=Vitor",
+    "publicar": "node ferramentas/publicar-versao.js"
+  },
+  "author": "Vitor",
+  "license": "UNLICENSED",
+  "devDependencies": {
+    "@electron/packager": "^20.3.1",
+    "ag-psd": "^34.2.6",
+    "electron": "^45.8.0",
+    "libheif-js": "^1.23.7",
+    "pdfjs-dist": "^6.5.438",
+    "utif2": "^4.1.0"
+  },
+  "productName": "Impressão Fácil",
+  "private": true,
+  "atualizacao": {
+    "repo": "vinicius-cunha573/impressao-facil"
+  }
+}

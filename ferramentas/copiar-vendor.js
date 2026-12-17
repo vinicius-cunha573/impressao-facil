@@ -1,0 +1,21 @@
+// Copia as bibliotecas que abrem PDF, TIFF, PSD e HEIC para dentro do app (sem internet).
+const fs = require('fs');
+const path = require('path');
+const raiz = path.join(__dirname, '..');
+const nm = path.join(raiz, 'node_modules');
+const dest = path.join(raiz, 'src', 'renderer', 'conversor', 'vendor');
+fs.rmSync(dest, { recursive: true, force: true });
+fs.mkdirSync(dest, { recursive: true });
+const copiar = (de, para) => fs.cpSync(path.join(nm, de), path.join(dest, para), { recursive: true });
+copiar('pdfjs-dist/legacy/build/pdf.min.mjs', 'pdf.min.mjs');
+copiar('pdfjs-dist/legacy/build/pdf.worker.min.mjs', 'pdf.worker.min.mjs');
+copiar('pdfjs-dist/cmaps', 'cmaps');
+copiar('pdfjs-dist/standard_fonts', 'standard_fonts');
+copiar('pdfjs-dist/wasm', 'wasm');
+copiar('pdfjs-dist/LICENSE', 'LICENSE-pdfjs.txt');
+copiar('pako/dist/pako.min.js', 'pako.min.js');
+copiar('utif2/UTIF.js', 'UTIF.js');
+copiar('ag-psd/dist/bundle.js', 'ag-psd.js');
+copiar('libheif-js/libheif-wasm/libheif-bundle.js', 'libheif-bundle.js');
+copiar('libheif-js/LICENSE', 'LICENSE-libheif.txt');
+console.log('bibliotecas copiadas para', dest);
