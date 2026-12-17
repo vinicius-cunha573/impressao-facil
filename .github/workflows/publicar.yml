@@ -1,0 +1,29 @@
+name: Publicar versão
+# Ao enviar uma etiqueta v1.2.3, monta o pacote de atualização e cria a Release
+# que o botão "Procurar atualização" do app baixa.
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Conferir versão
+        run: |
+          V=$(node -p "require('./package.json').version")
+          test "v$V" = "${GITHUB_REF_NAME}" || { echo "package.json diz $V, etiqueta é ${GITHUB_REF_NAME}"; exit 1; }
+      - name: Montar pacote
+        run: node ferramentas/publicar-versao.js --so-montar
+      - name: Criar Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V=$(node -p "require('./package.json').version")
+          gh release create "${GITHUB_REF_NAME}" --title "Versão $V" --notes "Versão $V" \
+            "dist/impressao-facil-app-$V.zip" "dist/impressao-facil-app-$V.zip.sha256"
