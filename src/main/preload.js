@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('api', {
   moverFotos: chamar('biblioteca:moverFotos'),
   salvarAjuste: chamar('biblioteca:salvarAjuste'),
   salvarForma: chamar('biblioteca:salvarForma'),
+  salvarEdicao: chamar('biblioteca:salvarEdicao'),
   escolherArquivos: chamar('biblioteca:escolherArquivos'),
   abrirPastaDados: chamar('biblioteca:abrirPastaDados'),
   obterConfig: chamar('config:obter'),

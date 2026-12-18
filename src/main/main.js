@@ -10,6 +10,7 @@ const atualizacao = require('./atualizacao');
 const { imprimirImagem } = require('./imprimir-windows');
 const os = require('os');
 const Layout = require('../shared/layout');
+const Edicao = require('../shared/edicao');
 
 // Resoluções enviadas ao driver para cada qualidade.
 // Qualidades que o app conhece. A resolução NÃO é mandada ao driver: com a Epson isso fazia a folha
@@ -27,7 +28,7 @@ const TESTE = {
 let contadorFolhas = 0;
 
 protocol.registerSchemesAsPrivileged([
-  { scheme: 'foto', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
+  { scheme: 'foto', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } },
   { scheme: 'entrada', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }
 ]);
 
@@ -166,7 +167,7 @@ function prepararFolha(fotoId, dpi) {
       if (titulo === 'erro') acabar(new ErroUsuario('Não deu para abrir o arquivo da foto. Ele pode estar estragado.'));
     });
     w.loadFile(path.join(__dirname, '..', 'renderer', 'folha.html'), {
-      query: { id: fotoId, aj: JSON.stringify(aj), fm: JSON.stringify(Layout.normalizarForma(foto.forma)) }
+      query: { id: fotoId, aj: JSON.stringify(aj), fm: JSON.stringify(Layout.normalizarForma(foto.forma)), ed: JSON.stringify(Edicao.normalizar(foto.edicao)) }
     }).catch((e) => acabar(e));
   });
 }
@@ -273,6 +274,7 @@ function registrarIpc() {
   tratar('janela:fechar', () => { podeFechar = true; setTimeout(() => app.quit(), 0); return true; });
   tratar('biblioteca:salvarAjuste', (id, aj) => bib.salvarAjuste(id, aj));
   tratar('biblioteca:salvarForma', (id, forma, aj) => bib.salvarForma(id, forma, aj));
+  tratar('biblioteca:salvarEdicao', (id, ed) => bib.salvarEdicao(id, ed));
   tratar('biblioteca:escolherArquivos', async () => {
     const r = await dialog.showOpenDialog(janela, {
       title: 'Escolha as fotos',
@@ -368,11 +370,16 @@ app.whenReady().then(() => {
   bib = new Biblioteca(dadosDir(), { converter: conversor.converter, convertiveis: Object.keys(conversor.CONVERTER) });
   conversor.registrarProtocolo();
   cfg = new Config(path.dirname(dadosDir()));
-  protocol.handle('foto', (req) => {
+  protocol.handle('foto', async (req) => {
     const id = new URL(req.url).hostname;
     const caminho = bib.caminhoFoto(id);
     if (!caminho) return new Response('não encontrada', { status: 404 });
-    return net.fetch(pathToFileURL(caminho).toString());
+    // Liberado para <canvas> (recorte e apagar fundo leem os pixels da foto).
+    const r = await net.fetch(pathToFileURL(caminho).toString());
+    const cab = { 'access-control-allow-origin': '*' };
+    const tipo = r.headers.get('content-type');
+    if (tipo) cab['content-type'] = tipo;
+    return new Response(r.body, { status: r.status, headers: cab });
   });
   registrarIpc();
   criarJanela();

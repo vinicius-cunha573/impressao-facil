@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const Layout = require('../shared/layout');
+const Edicao = require('../shared/edicao');
 
 const EXTENSOES = ['.jpg', '.jpeg', '.png', '.bmp', '.gif', '.webp'];
 
@@ -75,7 +76,7 @@ class Biblioteca {
   listar() {
     const fotos = this.dados.fotos.map((f) => ({
       id: f.id, pastaId: f.pastaId, nome: f.nome, adicionada: f.adicionada,
-      ajuste: Layout.normalizar(f.ajuste), forma: Layout.normalizarForma(f.forma), original: f.original || ''
+      ajuste: Layout.normalizar(f.ajuste), forma: Layout.normalizarForma(f.forma), edicao: Edicao.normalizar(f.edicao), original: f.original || ''
     }));
     const pastas = this.dados.pastas.map((p) => ({
       id: p.id, nome: p.nome, criada: p.criada,
@@ -231,6 +232,16 @@ class Biblioteca {
     if (ajuste) f.ajuste = Layout.normalizar(ajuste);
     this._salvar();
     return { forma: f.forma, ajuste: Layout.normalizar(f.ajuste) };
+  }
+
+  // Edições da foto (recorte, apagar fundo, cores, espelho, textos).
+  salvarEdicao(id, edicao) {
+    const f = this.dados.fotos.find((x) => x.id === id);
+    if (!f) throw new ErroUsuario('Essa foto não existe mais.');
+    const e = Edicao.normalizar(edicao);
+    if (Edicao.ehPadrao(e)) delete f.edicao; else f.edicao = e;
+    this._salvar();
+    return e;
   }
 
   foto(id) {

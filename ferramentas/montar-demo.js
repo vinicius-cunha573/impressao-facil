@@ -9,6 +9,7 @@ const r = (p) => path.join(raiz, 'src', p);
 for (const f of ['app.css', 'app.js']) fs.copyFileSync(r('renderer/' + f), path.join(saida, f));
 fs.copyFileSync(r('shared/layout.js'), path.join(saida, 'layout.js'));
 fs.copyFileSync(r('shared/desenho.js'), path.join(saida, 'desenho.js'));
+fs.copyFileSync(r('shared/edicao.js'), path.join(saida, 'edicao.js'));
 for (const f of fs.readdirSync(r('renderer/fonts'))) fs.copyFileSync(r('renderer/fonts/' + f), path.join(saida, 'fonts', f));
 for (const f of ['demo-api.js', 'demo.css']) fs.copyFileSync(path.join(__dirname, 'demo', f), path.join(saida, f));
 let html = fs.readFileSync(r('renderer/index.html'), 'utf8');
@@ -18,6 +19,7 @@ html = html.replace(/<!doctype html>/i, '<!DOCTYPE html>')
   .replace('<link rel="stylesheet" href="app.css">', '<link rel="stylesheet" href="app.css">\n<link rel="stylesheet" href="demo.css">')
   .replace('<div id="app">', '<div class="demo-barra" id="demoBarra"></div>\n<div id="app">')
   .replace('<script src="../shared/layout.js"></script>', '<script src="layout.js"></script>\n<script src="demo-api.js"></script>')
+  .replace('<script src="../shared/edicao.js"></script>', '<script src="edicao.js"></script>')
   .replace('<script src="../shared/desenho.js"></script>', '<script src="desenho.js"></script>');
 if (!html.includes('demo-api.js') || !html.includes('demoBarra')) throw new Error('index.html mudou: confira montar-demo.js');
 fs.writeFileSync(path.join(saida, 'index.html'), html);

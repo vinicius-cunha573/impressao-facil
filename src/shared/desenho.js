@@ -59,9 +59,38 @@
     el.style.height = (r.h * k) + u;
   }
 
+  // Textos por cima da foto (nome, idade...). Devolve a camada criada.
+  function textos(alvo, lista, k, u) {
+    var E = raiz.Edicao;
+    var camada = document.createElement('div');
+    camada.className = 'if-textos';
+    camada.style.position = 'absolute';
+    camada.style.left = '0';
+    camada.style.top = '0';
+    camada.style.width = '100%';
+    camada.style.height = '100%';
+    camada.style.pointerEvents = 'none';
+    (lista || []).forEach(function (t) {
+      var el = document.createElement('div');
+      el.className = 'if-texto';
+      E.estiloTexto(el, t, k, u);
+      camada.appendChild(el);
+    });
+    alvo.appendChild(camada);
+    return camada;
+  }
+
+  // Cores e espelho da foto (por CSS, iguais na tela e no papel).
+  function visual(img, ed, giro) {
+    var E = raiz.Edicao;
+    img.style.filter = ed ? E.filtroCss(ed) : '';
+    var t = (giro ? 'rotate(' + giro + 'deg) ' : '') + (ed ? E.espelhoCss(ed) : '');
+    img.style.transform = t.trim();
+  }
+
   // Monta as cópias dentro de "alvo" (que representa a folha A4).
-  // o: { url, forma, ajuste, proporcao, k (unidades por mm), u ('px' ou 'mm'), aoCarregar }
-  // Devolve { atualizar(ajuste, proporcao) } para mexer sem montar tudo de novo.
+  // o: { url, forma, ajuste, proporcao, k (unidades por mm), u ('px' ou 'mm'), aoCarregar, edicao }
+  // Devolve { atualizar(ajuste, proporcao, edicao) } para mexer sem montar tudo de novo.
   function montar(alvo, o) {
     garantirDefs();
     var L = raiz.Layout;
@@ -69,6 +98,9 @@
     var k = o.k || 1;
     var u = o.u || 'px';
     var imgs = [];
+    var caixas = [];
+    var camadasTexto = [];
+    var ed = o.edicao || null;
     var proporcao = o.proporcao;
     var faltam = 0;
     L.posicoes(forma).forEach(function (pos) {
@@ -94,6 +126,7 @@
       caixa.appendChild(img);
       alvo.appendChild(caixa);
       imgs.push(img);
+      caixas.push(caixa);
       if (forma.linha) {
         var linha = contorno(forma.tipo);
         linha.style.position = 'absolute';
@@ -103,17 +136,27 @@
         alvo.appendChild(linha);
       }
     });
-    function atualizar(ajuste, novaProporcao) {
+    function porTextos() {
+      camadasTexto.forEach(function (c) { c.remove(); });
+      camadasTexto = [];
+      var lista = ed && raiz.Edicao ? raiz.Edicao.normalizar(ed).textos : [];
+      if (!lista.length) return;
+      caixas.forEach(function (caixa) { camadasTexto.push(textos(caixa, lista, k, u)); });
+    }
+    function atualizar(ajuste, novaProporcao, novaEdicao) {
       if (novaProporcao) proporcao = novaProporcao;
+      if (novaEdicao !== undefined) { ed = novaEdicao; porTextos(); }
       var r = L.fotoNaForma(ajuste, forma, proporcao);
       imgs.forEach(function (img) {
         por(img, r, k, u);
-        img.style.transform = r.r ? 'rotate(' + r.r + 'deg)' : '';
+        visual(img, ed, r.r);
       });
     }
+    function trocarUrl(url) { imgs.forEach(function (img) { img.src = url; }); }
+    porTextos();
     atualizar(o.ajuste);
-    return { atualizar: atualizar, total: imgs.length };
+    return { atualizar: atualizar, trocarUrl: trocarUrl, total: imgs.length };
   }
 
-  raiz.Desenho = { montar: montar, contorno: contorno, CLIP: CLIP, CORACAO: CORACAO };
+  raiz.Desenho = { montar: montar, contorno: contorno, textos: textos, visual: visual, CLIP: CLIP, CORACAO: CORACAO };
 })(typeof self !== 'undefined' ? self : this);
