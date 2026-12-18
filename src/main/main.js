@@ -114,7 +114,7 @@ function tratar(nome, fn) {
 async function listarImpressoras() {
   const alvo = janela && !janela.isDestroyed() ? janela.webContents : null;
   if (!alvo) return [];
-  if (TESTE.impressora) return [{ name: TESTE.impressora, displayName: TESTE.impressora, isDefault: true }];
+  if (TESTE.impressora) return TESTE.impressora.split(',').map((n, i) => ({ name: n.trim(), displayName: n.trim(), isDefault: i === 0 }));
   const lista = await alvo.getPrintersAsync();
   return lista.map((p) => ({ name: p.name, displayName: p.displayName || p.name, isDefault: !!p.isDefault }));
 }
@@ -214,31 +214,34 @@ function anotar(texto) {
   } catch (e) { /* ok */ }
 }
 
-async function imprimirFalso(w) {
-  ultimaFolhaFalsa = Date.now();
+async function imprimirFalso(w, impressora) {
+  ultimaFolhaFalsa[impressora || ''] = Date.now();
   if (TESTE.pdfDir) {
     const pdf = await w.webContents.printToPDF({ pageSize: 'A4', printBackground: true, margins: { marginType: 'none' } });
     fs.mkdirSync(TESTE.pdfDir, { recursive: true });
     const n = fs.readdirSync(TESTE.pdfDir).filter((x) => x.endsWith('.pdf')).length + 1;
-    fs.writeFileSync(path.join(TESTE.pdfDir, 'folha-' + String(n).padStart(3, '0') + '.pdf'), pdf);
+    const qual = TESTE.impressora.includes(',') ? '-' + String(impressora || '').replace(/[^a-z0-9]+/gi, '_') : '';
+    fs.writeFileSync(path.join(TESTE.pdfDir, 'folha-' + String(n).padStart(3, '0') + qual + '.pdf'), pdf);
   }
   return { sucesso: true };
 }
 
-let ultimaFolhaFalsa = 0;
-function estadoFalso() {
+const ultimaFolhaFalsa = {};
+function estadoFalso(impressora) {
   let st;
   try { st = JSON.parse(fs.readFileSync(TESTE.estadoArquivo, 'utf8')); } catch (e) { st = { estado: 'livre', temTrabalho: false, mensagem: '' }; }
+  // Estado diferente para cada impressora: { "porImpressora": { "nome": {...} } }.
+  if (st.porImpressora) st = st.porImpressora[impressora] || { auto: true };
   // "auto": a folha fica na fila do Windows por 1,5 s depois de enviada.
   if (st.auto) {
-    const ocupada = Date.now() - ultimaFolhaFalsa < 1500;
+    const ocupada = Date.now() - (ultimaFolhaFalsa[impressora || ''] || 0) < 1500;
     st = { estado: ocupada ? 'imprimindo' : 'livre', temTrabalho: ocupada, mensagem: '' };
   }
   return st;
 }
 
 function imprimirJanela(w, impressora, mostrarJanela) {
-  if (TESTE.impressora) return imprimirFalso(w);
+  if (TESTE.impressora) return imprimirFalso(w, impressora);
   return new Promise((resolve) => {
     w.webContents.print({
       silent: !mostrarJanela,
@@ -294,7 +297,7 @@ function registrarIpc() {
   tratar('impressora:listar', () => impressoraAtual());
   tratar('impressora:estado', async (impressora, documento) => {
     const nome = impressora || (await impressoraAtual()).nome;
-    const st = TESTE.estadoArquivo ? Object.assign({ suportado: true }, estadoFalso()) : await estadoImpressora.consultar(nome, documento);
+    const st = TESTE.estadoArquivo ? Object.assign({ suportado: true }, estadoFalso(nome)) : await estadoImpressora.consultar(nome, documento);
     return Object.assign({ impressora: nome }, st);
   });
   tratar('atualizacao:versao', () => atualizacao.VERSAO);
@@ -312,10 +315,18 @@ function registrarIpc() {
       try { return await folhaEmImagem(w); } finally { if (!w.isDestroyed()) w.destroy(); }
     });
   }
-  tratar('impressora:imprimirFolha', async (fotoId, qualidade, impressora) => {
+  // Com duas impressoras, as folhas são preparadas uma de cada vez (a janela escondida é uma só).
+  let vezDaFolha = Promise.resolve();
+  tratar('impressora:imprimirFolha', (fotoId, qualidade, impressora) => {
+    const p = vezDaFolha.then(() => imprimirFolha(fotoId, qualidade, impressora));
+    vezDaFolha = p.catch(() => {});
+    return p;
+  });
+  async function imprimirFolha(fotoId, qualidade, impressora) {
     const c = cfg.obter();
     const daQualidade = QUALIDADES.includes(qualidade) ? c.impressoraQualidade[qualidade] : '';
-    const nome = await confirmarImpressora(daQualidade || impressora);
+    // A impressora escolhida para a foto vale mais que a de Configurações.
+    const nome = await confirmarImpressora(impressora || daQualidade);
     if (!nome) throw new ErroUsuario('Nenhuma impressora encontrada. Ligue a impressora e confira em Configurações.');
     let w = null;
     contadorFolhas += 1;
@@ -355,7 +366,7 @@ function registrarIpc() {
     } finally {
       if (w && !w.isDestroyed()) w.destroy();
     }
-  });
+  }
 }
 
 app.on('second-instance', () => {

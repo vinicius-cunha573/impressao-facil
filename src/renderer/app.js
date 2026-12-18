@@ -34,18 +34,10 @@
     nomeNova: '',
     foco: null,
     molduraVisivel: false,
-    fila: [],
-    feitas: 0,
-    folhaAtual: 0,
-    folhasProntas: 0,
-    trabalhoPendente: false,
-    documento: '',
-    impressoraFila: '',
-    estado: 'parado',
+    filas: [],
+    imp: {},
+    estadoImpPor: {},
     alerta: '',
-    pedirPausa: false,
-    loop: false,
-    demorando: false,
     arrastando: false,
     renderPendente: false,
     ferr: 'sel',
@@ -58,6 +50,9 @@
     antes: null,
     focarTexto: false
   };
+
+  // Está imprimindo em alguma impressora?
+  Object.defineProperty(S, 'loop', { get: function () { return S.filas.some(function (L) { return L.loop; }); } });
 
   // ---------- utilidades ----------
   function esc(t) {
@@ -123,11 +118,50 @@
   async function atualizarImpressora(semEstado) {
     var r = await api.impressoras();
     if (r && r.ok) S.impressora = r.valor;
-    if (!semEstado && !S.loop) {
-      var e = await api.estadoImpressora();
-      S.estadoImp = e && e.ok ? e.valor : null;
+    if (!semEstado) {
+      var ocupadas = S.filas.filter(function (L) { return L.loop; }).map(function (L) { return L.imp; });
+      if (!S.loop) {
+        var e = await api.estadoImpressora();
+        S.estadoImp = e && e.ok ? e.valor : null;
+        if (S.impressora.nome) S.estadoImpPor[S.impressora.nome] = S.estadoImp;
+      }
+      if (usarVarias()) {
+        for (var nome of impressorasReais()) {
+          if (ocupadas.indexOf(nome) >= 0 || nome === S.impressora.nome) continue;
+          var e2 = await api.estadoImpressora(nome);
+          S.estadoImpPor[nome] = e2 && e2.ok ? e2.valor : null;
+        }
+      }
     }
     renderChip();
+  }
+
+  // Impressoras de verdade (sem "Microsoft Print to PDF", fax etc.), em ordem fixa.
+  var VIRTUAIS = /pdf|xps|onenote|fax|anydesk|enviar para|send to|writer|nitro/i;
+  function impressorasReais() {
+    return (S.impressora.lista || []).filter(function (p) { return !VIRTUAIS.test(p.name) || p.name === S.impressora.nome; })
+      .map(function (p) { return p.name; }).sort();
+  }
+  function usarVarias() { return impressorasReais().length > 1; }
+  // Impressora de cada foto (se não escolheu, a de Configurações).
+  function impDe(id) {
+    var p = S.imp[id];
+    var lista = impressorasReais();
+    if (p && (lista.indexOf(p) >= 0 || !lista.length)) return p;
+    return S.impressora.nome || p || '';
+  }
+  function nomeDe(imp, longo) {
+    var p = (S.impressora.lista || []).find(function (x) { return x.name === imp; });
+    var n = p ? p.displayName : (imp || '');
+    return longo ? n.replace(/\s+series$/i, '') : n.replace(/^epson\s+/i, '').replace(/\s+series$/i, '');
+  }
+  function corDe(imp) {
+    var i = impressorasReais().indexOf(imp);
+    return ['a', 'l', 'v', 'r'][i < 0 ? 0 : i % 4];
+  }
+  function itemDoBotao(el) {
+    var L = S.filas[parseInt(el.getAttribute('data-t'), 10) || 0];
+    return L ? L.fila[parseInt(el.getAttribute('data-i'), 10)] : null;
   }
 
   function nomeImpressora() {
@@ -158,8 +192,28 @@
     }).join('');
   }
 
+  function textoEstado(st, nome) {
+    if (!nome) return { txt: 'Sem impressora', cls: 'atencao' };
+    if (!st || st.estado === 'desconhecido') return { txt: 'Impressora', cls: '' };
+    if (st.estado === 'imprimindo') return { txt: 'Imprimindo', cls: 'ok' };
+    if (st.estado === 'livre') return { txt: 'Pronta', cls: 'ok' };
+    if (st.estado === 'sem-papel') return { txt: 'Sem papel', cls: 'atencao' };
+    if (st.estado === 'desligada') return { txt: 'Desligada', cls: 'atencao' };
+    return { txt: 'Precisa de atenção', cls: 'atencao' };
+  }
+
   function renderChip() {
     var chip = document.getElementById('chipImpressora');
+    if (usarVarias()) {
+      // Uma linha para cada impressora, com a cor dela.
+      chip.className = 'chip-impressora varias';
+      chip.innerHTML = impressorasReais().map(function (n) {
+        var e = textoEstado(S.estadoImpPor[n], n);
+        return '<span class="uma ' + e.cls + ' cor-' + corDe(n) + '"><span class="bola"></span><b>' + esc(nomeDe(n)) + '</b> ' + esc(e.txt) + '</span>';
+      }).join('');
+      chip.title = impressorasReais().join(' · ');
+      return;
+    }
     var nome = nomeImpressora();
     var st = S.estadoImp;
     var cls = '';
@@ -274,7 +328,15 @@
   }
 
   // ---------- 2. Pedido ----------
+  function botoesImp(id) {
+    return '<span class="imp-escolha" role="group" aria-label="Impressora">' + impressorasReais().map(function (n) {
+      var on = impDe(id) === n;
+      return '<button class="cor-' + corDe(n) + (on ? ' on' : '') + '" data-acao="impFoto" data-id="' + id + '" data-imp="' + esc(n) + '" aria-pressed="' + on + '"><span class="bola"></span>' + esc(nomeDe(n)) + '</button>';
+    }).join('') + '</span>';
+  }
+
   function renderPed() {
+    var varias = usarVarias();
     var total = totalFolhas();
     var itens = S.sel.map(function (id) {
       var f = fotoPorId(id);
@@ -288,19 +350,27 @@
         '<button class="qtd-btn" data-acao="menos" data-id="' + id + '" aria-label="Uma folha a menos de ' + esc(f.nome) + '">−</button>' +
         '<input class="qtd-campo" type="text" inputmode="numeric" maxlength="3" data-qtd="' + id + '" value="' + esc(S.qtd[id] == null ? 1 : S.qtd[id]) + '" aria-label="Quantidade de folhas de ' + esc(f.nome) + '">' +
         '<button class="qtd-btn" data-acao="mais" data-id="' + id + '" aria-label="Uma folha a mais de ' + esc(f.nome) + '">+</button>' +
+        (varias ? botoesImp(id) : '') +
         '<button class="tirar" data-acao="tirarDoPedido" data-id="' + id + '" aria-label="Tirar ' + esc(f.nome) + ' do pedido" title="Tirar do pedido">' + IC.x + '</button></div>';
     }).join('');
+    var todasImp = S.sel.length && S.sel.every(function (id) { return impDe(id) === impDe(S.sel[0]); }) ? impDe(S.sel[0]) : '';
+    var impHtml = varias
+      ? '<div><h3>Mandar todas para</h3><div class="imp-escolha todas">' + impressorasReais().map(function (n) {
+        var on = n === todasImp;
+        return '<button class="cor-' + corDe(n) + (on ? ' on' : '') + '" data-acao="impTodas" data-id="' + esc(n) + '" aria-pressed="' + on + '"><span class="bola"></span>' + esc(nomeDe(n)) + '</button>';
+      }).join('') + '</div><p class="nota" style="margin-top:8px">Ou escolha a impressora de cada foto na lista.</p></div>'
+      : '<div class="caixa-cinza"><span>Impressora</span><b title="' + esc(nomeImpressora()) + '">' + esc(nomeImpressora() || 'Nenhuma') + '</b></div>';
     var todasIguais = S.sel.length && S.sel.every(function (id) { return qualDe(id) === qualDe(S.sel[0]); }) ? qualDe(S.sel[0]) : '';
     var quals = QUALIDADES.map(function (q) {
       var on = q.id === todasIguais;
       return '<button class="opcao' + (on ? ' on' : '') + '" data-acao="qualidadeTodas" data-id="' + q.id + '" aria-pressed="' + on + '"><b>' + q.t + '</b><small>' + q.d + '</small></button>';
     }).join('');
     conteudo.innerHTML =
-      '<div class="ped"><section class="ped-lista"><div class="titulo-linha"><h2>Qualidade e quantidade de cada foto</h2><span>Clique no número para digitar</span></div>' +
+      '<div class="ped' + (varias ? ' com-imp' : '') + '"><section class="ped-lista"><div class="titulo-linha"><h2>Qualidade, quantidade' + (varias ? ' e impressora' : '') + ' de cada foto</h2><span>Clique no número para digitar</span></div>' +
       '<div class="itens">' + itens + '</div></section>' +
       '<aside class="painel"><div><h3>Mudar a qualidade de todas</h3><div class="opcoes3">' + quals + '</div><p class="nota" style="margin-top:10px">Ou escolha a qualidade de cada foto na lista.</p></div>' +
       '<div class="caixa-cinza"><span>Papel</span><b>A4 · Papel arroz</b></div>' +
-      '<div class="caixa-cinza"><span>Impressora</span><b title="' + esc(nomeImpressora()) + '">' + esc(nomeImpressora() || 'Nenhuma') + '</b></div>' +
+      impHtml +
       '<p class="nota">As fotos vão para a fila de impressão na ordem desta lista. Lá dá para mudar a ordem arrastando.</p>' +
       '<div class="total" id="totalPedido">Total: <strong>' + plural(total, 'folha', 'folhas') + '</strong></div></aside></div>';
     rodape.innerHTML =
@@ -1184,177 +1254,266 @@
   }
 
   // ---------- 4. Fila de impressão ----------
+  // ---------- 4. Imprimir: uma fila ("trilha") para cada impressora ----------
+  function novaTrilha(imp) {
+    return { imp: imp || '', fila: [], feitas: 0, folhaAtual: 0, folhasProntas: 0, trabalhoPendente: false, documento: '', impressoraDoc: '',
+      estado: 'parado', alerta: '', loop: false, pedirPausa: false, demorando: false, ignorarAvisoAte: 0, estadoImp: null };
+  }
+  var CAMPOS_TRILHA = ['imp', 'fila', 'feitas', 'folhaAtual', 'folhasProntas', 'trabalhoPendente', 'documento', 'impressoraDoc', 'estado', 'alerta'];
+  function trilhaParaGuardar(L) {
+    var o = {};
+    CAMPOS_TRILHA.forEach(function (k) { o[k] = L[k]; });
+    return o;
+  }
+  function trilhaDe(imp) { return S.filas.find(function (L) { return L.imp === imp; }) || null; }
+  function comecouTrilha(L) { return L.folhasProntas > 0 || L.trabalhoPendente; }
+
   function itemDaFila(id) {
     return { id: id, copias: qtdFinal(id), qualidade: qualDe(id) };
   }
 
-  // Monta a fila a partir do pedido. Se já saiu alguma folha, guarda o que já saiu
-  // e só refaz o que falta (para não imprimir de novo o que já está pronto).
+  // Monta as filas a partir do pedido, uma para cada impressora escolhida.
   function montarFila(recomecar) {
-    var comecou = S.folhasProntas > 0 || S.trabalhoPendente;
-    if (recomecar || !comecou) {
-      var antiga = S.fila.filter(function (it) { return S.sel.indexOf(it.id) >= 0; }).map(function (it) { return it.id; });
-      S.sel.forEach(function (id) { if (antiga.indexOf(id) < 0) antiga.push(id); });
-      S.fila = antiga.map(itemDaFila);
-      S.feitas = 0;
-      S.folhaAtual = 0;
-      S.folhasProntas = 0;
-      S.trabalhoPendente = false;
-      S.documento = '';
-      S.estado = 'parado';
-      S.alerta = '';
+    var imps = [];
+    S.sel.forEach(function (id) { var p = impDe(id); if (imps.indexOf(p) < 0) imps.push(p); });
+    var novas = imps.map(function (p) { return trilhaDe(p) || novaTrilha(p); });
+    // Uma impressora que já começou continua aparecendo, mesmo sem fotos novas.
+    if (!recomecar) S.filas.forEach(function (L) { if (novas.indexOf(L) < 0 && comecouTrilha(L) && L.estado !== 'fim') novas.push(L); });
+    novas.forEach(function (L) { montarTrilha(L, recomecar); });
+    S.filas = novas.filter(function (L) { return L.fila.length; });
+    var ordem = impressorasReais();
+    S.filas.sort(function (a, b) { return ordem.indexOf(a.imp) - ordem.indexOf(b.imp); });
+  }
+
+  // Se já saiu alguma folha nesta impressora, guarda o que já saiu e só refaz o que falta.
+  function montarTrilha(L, recomecar) {
+    var minhas = S.sel.filter(function (id) { return impDe(id) === L.imp; });
+    var item = function (id) {
+      var ja = L.fila.find(function (it) { return it.id === id && it.movido; });
+      return ja ? Object.assign({}, ja, { qualidade: qualDe(id) }) : itemDaFila(id);
+    };
+    if (recomecar || !comecouTrilha(L)) {
+      var antiga = L.fila.filter(function (it) { return minhas.indexOf(it.id) >= 0; }).map(function (it) { return it.id; });
+      minhas.forEach(function (id) { if (antiga.indexOf(id) < 0) antiga.push(id); });
+      L.fila = antiga.map(recomecar ? itemDaFila : item);
+      L.feitas = 0;
+      L.folhaAtual = 0;
+      L.folhasProntas = 0;
+      L.trabalhoPendente = false;
+      L.documento = '';
+      L.estado = 'parado';
+      L.alerta = '';
       return;
     }
-    var feitos = S.fila.slice(0, S.feitas);
-    var atual = (S.folhaAtual > 0 || S.trabalhoPendente) ? S.fila[S.feitas] : null;
+    var feitos = L.fila.slice(0, L.feitas);
+    var atual = (L.folhaAtual > 0 || L.trabalhoPendente) ? L.fila[L.feitas] : null;
     var jaNaFila = feitos.map(function (it) { return it.id; });
     if (atual) {
-      atual = Object.assign({}, atual, { copias: Math.max(qtdFinal(atual.id), S.folhaAtual + (S.trabalhoPendente ? 1 : 0)), qualidade: qualDe(atual.id) });
+      atual = Object.assign({}, atual, { copias: Math.max(atual.movido ? atual.copias : qtdFinal(atual.id), L.folhaAtual + (L.trabalhoPendente ? 1 : 0)), qualidade: qualDe(atual.id) });
       jaNaFila.push(atual.id);
     }
-    var resto = S.fila.slice(S.feitas + (atual ? 1 : 0)).map(function (it) { return it.id; })
-      .filter(function (id) { return S.sel.indexOf(id) >= 0 && jaNaFila.indexOf(id) < 0; });
-    S.sel.forEach(function (id) { if (resto.indexOf(id) < 0 && jaNaFila.indexOf(id) < 0) resto.push(id); });
-    S.fila = feitos.concat(atual ? [atual] : []).concat(resto.map(itemDaFila));
-    if (S.estado === 'fim' && S.feitas < S.fila.length) S.estado = 'parado';
+    var resto = L.fila.slice(L.feitas + (atual ? 1 : 0)).map(function (it) { return it.id; })
+      .filter(function (id) { return minhas.indexOf(id) >= 0 && jaNaFila.indexOf(id) < 0; });
+    minhas.forEach(function (id) { if (resto.indexOf(id) < 0 && jaNaFila.indexOf(id) < 0) resto.push(id); });
+    L.fila = feitos.concat(atual ? [atual] : []).concat(resto.map(item));
+    if (L.estado === 'fim' && L.feitas < L.fila.length) L.estado = 'parado';
   }
 
-  function totalFila() {
-    return S.fila.reduce(function (s, it) { return s + it.copias; }, 0);
+  function totalFila(L) {
+    if (!L) return S.filas.reduce(function (s, x) { return s + totalFila(x); }, 0);
+    return L.fila.reduce(function (s, it) { return s + it.copias; }, 0);
   }
-
-  function faltam() {
-    return Math.max(0, totalFila() - S.folhasProntas);
+  function prontasTudo() { return S.filas.reduce(function (s, L) { return s + L.folhasProntas; }, 0); }
+  function faltam(L) {
+    if (!L) return S.filas.reduce(function (s, x) { return s + faltam(x); }, 0);
+    return Math.max(0, totalFila(L) - L.folhasProntas);
   }
+  function tudoPronto() { return S.filas.length > 0 && S.filas.every(function (L) { return L.estado === 'fim'; }); }
 
-  function renderImp() {
-    var total = totalFila();
-    var rodando = S.estado === 'rodando';
-    var fim = S.estado === 'fim';
-    var linhas = S.fila.map(function (it, i) {
-      if (i < S.feitas) return '';
+  function linhasFila(L, t) {
+    var rodando = L.estado === 'rodando';
+    return L.fila.map(function (it, i) {
+      if (i < L.feitas) return '';
       var f = fotoPorId(it.id);
-      var agora = i === S.feitas && (rodando || S.trabalhoPendente || S.folhaAtual > 0);
+      var agora = i === L.feitas && (rodando || L.trabalhoPendente || L.folhaAtual > 0);
       var etiqueta = agora
-        ? '<span class="etiqueta agora">' + (rodando ? 'Imprimindo ' : 'Parou na ') + 'folha ' + Math.min(S.folhaAtual + 1, it.copias) + ' de ' + it.copias + '</span>'
-        : '<span class="etiqueta">' + (i === S.feitas ? 'Próxima' : 'Na fila') + '</span>';
-      var ajustada = f && !Layout.ehFolha(f.forma) ? ' · ' + esc(Layout.descreverForma(f.forma)) : (f && !Layout.ehPadrao(f.ajuste) ? ' · <span class="ajustada">ajustada</span>' : '');
+        ? '<span class="etiqueta agora">' + (rodando ? 'Imprimindo ' : 'Parou na ') + 'folha ' + Math.min(L.folhaAtual + 1, it.copias) + ' de ' + it.copias + '</span>'
+        : '<span class="etiqueta">' + (i === L.feitas ? 'Próxima' : 'Na fila') + '</span>';
+      var ajustada = f && !Layout.ehFolha(f.forma) ? ' · ' + esc(Layout.descreverForma(f.forma)) : (f && fotoMexida(f) ? ' · <span class="ajustada">ajustada</span>' : '');
       var controles = agora ? '' :
-        '<span class="fila-qtd"><button class="qtd-btn p" data-acao="filaMenos" data-i="' + i + '" aria-label="Uma folha a menos">−</button>' +
+        '<span class="fila-qtd"><button class="qtd-btn p" data-acao="filaMenos" data-t="' + t + '" data-i="' + i + '" aria-label="Uma folha a menos">−</button>' +
         '<b aria-live="polite">' + it.copias + '</b>' +
-        '<button class="qtd-btn p" data-acao="filaMais" data-i="' + i + '" aria-label="Uma folha a mais">+</button></span>' +
-        '<button class="tirar" data-acao="filaTirar" data-i="' + i + '" aria-label="Tirar da fila" title="Tirar da fila">' + IC.x + '</button>';
+        '<button class="qtd-btn p" data-acao="filaMais" data-t="' + t + '" data-i="' + i + '" aria-label="Uma folha a mais">+</button></span>' +
+        '<button class="tirar" data-acao="filaTirar" data-t="' + t + '" data-i="' + i + '" aria-label="Tirar da fila" title="Tirar da fila">' + IC.x + '</button>';
       return '<li class="fila-item' + (agora ? ' travado' : '') + '" data-id="' + it.id + '"' + (agora ? ' data-travado="1"' : '') + '>' +
         '<span class="alca-fila" aria-hidden="true">' + (agora ? '' : IC.pontos) + '</span>' +
         '<span class="pos">' + (i + 1) + '</span><span class="mini">' + mini(it.id) + '</span>' +
         '<span class="txt"><b title="' + esc(f ? f.nome : '') + '">' + esc(f ? f.nome : 'Foto apagada') + '</b><small>' + plural(it.copias, 'folha', 'folhas') + ' · ' + nomeQual(it.qualidade) + ajustada + '</small></span>' +
         controles + etiqueta + '</li>';
     }).join('');
-    var jaSairam = S.feitas > 0 && !fim
-      ? '<div class="ja-saiu">✓ ' + plural(S.feitas, 'foto já saiu', 'fotos já saíram') + ' inteira' + (S.feitas === 1 ? '' : 's') + '</div>' : '';
+  }
+
+  function alertaTrilha(L, nome) {
+    if (L.estado === 'sem-papel') {
+      return '<div class="alerta-papel" role="alert"><b>' + (nome ? 'A ' + esc(nome) + ' está sem papel' : 'Acabou o papel') + '</b><span>Coloque mais papel ' + (nome ? 'nela' : 'na impressora') + ' e clique em <strong>' + (nome ? 'Continuar na ' + esc(nome) : 'Imprimir o que está na fila') + '</strong>. O app continua da folha onde parou.</span></div>';
+    }
+    if (L.estado === 'erro') {
+      return '<div class="alerta-papel alerta-erro" role="alert"><b>' + (nome ? 'A ' + esc(nome) + ' parou' : 'A impressão parou') + '</b><span>' + esc(L.alerta) + ' Depois clique em <strong>' + (nome ? 'Continuar na ' + esc(nome) : 'Imprimir o que está na fila') + '</strong>.</span></div>';
+    }
+    if (L.estado === 'rodando' && L.demorando) {
+      return '<div class="alerta-papel" role="status"><b>Está demorando</b><span>Veja se acabou o papel ou se a impressora está piscando. Se estiver, coloque papel e aperte o botão dela. O app continua esperando.</span></div>';
+    }
+    return '';
+  }
+
+  function renderImp() {
+    if (S.filas.length > 1) { renderImpVarias(); return; }
+    var L = S.filas[0] || novaTrilha(S.impressora.nome);
+    var total = totalFila(L);
+    var rodando = L.estado === 'rodando';
+    var fim = L.estado === 'fim';
+    var jaSairam = L.feitas > 0 && !fim
+      ? '<div class="ja-saiu">✓ ' + plural(L.feitas, 'foto já saiu', 'fotos já saíram') + ' inteira' + (L.feitas === 1 ? '' : 's') + '</div>' : '';
 
     var titulo;
     if (fim) titulo = '<div class="pronto"><span class="ok">' + IC.ok + '</span><h3>Pedido pronto!</h3></div>';
     else if (rodando) titulo = '<h3>Imprimindo</h3>';
-    else if (S.estado === 'sem-papel') titulo = '<h3>Esperando papel</h3>';
-    else if (S.estado === 'erro') titulo = '<h3>Parado</h3>';
-    else titulo = '<h3>' + (S.folhasProntas ? 'Pausado' : 'Pronto para imprimir') + '</h3>';
-
-    var alerta = '';
-    if (S.estado === 'sem-papel') {
-      alerta = '<div class="alerta-papel" role="alert"><b>Acabou o papel</b><span>Coloque mais papel na impressora e clique em <strong>Imprimir o que está na fila</strong>. O app continua da folha onde parou.</span></div>';
-    } else if (S.estado === 'erro') {
-      alerta = '<div class="alerta-papel alerta-erro" role="alert"><b>A impressão parou</b><span>' + esc(S.alerta) + ' Depois clique em <strong>Imprimir o que está na fila</strong>.</span></div>';
-    } else if (rodando && S.demorando) {
-      alerta = '<div class="alerta-papel" role="status"><b>Está demorando</b><span>Veja se acabou o papel ou se a impressora está piscando. Se estiver, coloque papel e aperte o botão dela. O app continua esperando.</span></div>';
-    }
+    else if (L.estado === 'sem-papel') titulo = '<h3>Esperando papel</h3>';
+    else if (L.estado === 'erro') titulo = '<h3>Parado</h3>';
+    else titulo = '<h3>' + (L.folhasProntas ? 'Pausado' : 'Pronto para imprimir') + '</h3>';
 
     var texto = fim ? 'Tudo impresso. O pedido ficou guardado em “Pedidos anteriores”.'
       : (rodando ? 'Quando uma folha termina, a próxima começa sozinha. As fotos que ainda vão sair podem mudar de lugar.'
         : 'Segure uma foto e arraste para mudar a ordem. Começa pela de cima.');
     var listaHtml = fim
-      ? '<div class="vazio"><b>Todas as ' + plural(S.fila.length, 'foto', 'fotos') + ' foram impressas.</b><span>' + plural(total, 'folha', 'folhas') + ' no total.</span></div>'
-      : '<ol class="fila" id="fila">' + linhas + '</ol>';
+      ? '<div class="vazio"><b>Todas as ' + plural(L.fila.length, 'foto', 'fotos') + ' foram impressas.</b><span>' + plural(total, 'folha', 'folhas') + ' no total.</span></div>'
+      : '<ol class="fila" id="fila0" data-t="0">' + linhasFila(L, 0) + '</ol>';
 
     conteudo.innerHTML =
       '<div class="imp"><section class="fila-col"><div class="titulo-linha"><h2>Fila de impressão</h2><span>Segure uma foto e arraste para cima ou para baixo</span></div>' +
       jaSairam + listaHtml + '</section>' +
       '<aside class="status" aria-live="polite">' + titulo +
-      '<div style="font-size:19px"><strong>' + S.folhasProntas + '</strong> de <strong>' + total + '</strong> folhas</div>' +
-      '<div class="barra"><div style="width:' + (total ? Math.round(S.folhasProntas / total * 100) : 0) + '%"></div></div>' +
-      alerta + '<p class="nota">' + texto + '</p>' +
-      '<div class="dica" style="margin-top:auto">A4 papel arroz · ' + esc(S.impressoraFila || nomeImpressora() || 'sem impressora') + '</div></aside></div>';
+      '<div style="font-size:19px"><strong>' + L.folhasProntas + '</strong> de <strong>' + total + '</strong> folhas</div>' +
+      '<div class="barra"><div style="width:' + (total ? Math.round(L.folhasProntas / total * 100) : 0) + '%"></div></div>' +
+      alertaTrilha(L, '') + '<p class="nota">' + texto + '</p>' +
+      '<div class="dica" style="margin-top:auto">A4 papel arroz · ' + esc(nomeDe(L.imp) || nomeImpressora() || 'sem impressora') + '</div></aside></div>';
 
     if (fim) {
       rodape.innerHTML = '<button class="btn btn-branco" data-acao="repetir">Imprimir tudo de novo</button><button class="btn btn-azul" data-acao="novoPedido">Novo pedido</button>';
     } else if (rodando) {
-      rodape.innerHTML = '<span class="info" style="color:var(--texto-2)">' + (S.pedirPausa ? 'Vai parar quando esta folha terminar…' : 'Imprimindo… dá para pausar a qualquer momento.') + '</span>' +
-        '<button class="btn btn-forte" data-acao="pausar"' + (S.pedirPausa ? ' disabled' : '') + '>Pausar</button>';
+      rodape.innerHTML = '<span class="info" style="color:var(--texto-2)">' + (L.pedirPausa ? 'Vai parar quando esta folha terminar…' : 'Imprimindo… dá para pausar a qualquer momento.') + '</span>' +
+        '<button class="btn btn-forte" data-acao="pausar"' + (L.pedirPausa ? ' disabled' : '') + '>Pausar</button>';
     } else {
-      var comecou = S.folhasProntas > 0 || S.trabalhoPendente;
-      var txt = S.estado === 'sem-papel' || S.estado === 'erro' ? 'Imprimir o que está na fila' : (comecou ? 'Continuar' : 'Começar a imprimir');
+      var comecou = comecouTrilha(L);
+      var txt = L.estado === 'sem-papel' || L.estado === 'erro' ? 'Imprimir o que está na fila' : (comecou ? 'Continuar' : 'Começar a imprimir');
       rodape.innerHTML = '<button class="btn btn-branco" data-acao="irPrev">← Voltar à prévia</button>' +
         '<div class="rodape-imp">' + (comecou ? '<button class="btn btn-branco" data-acao="recomecar">Imprimir tudo de novo</button>' : '') +
-        '<button class="btn btn-verde" data-acao="imprimir"' + (S.fila.length > S.feitas ? '' : ' disabled') + '>' + IC.impressora + esc(txt) + '</button></div>';
+        '<button class="btn btn-verde" data-acao="imprimir"' + (L.fila.length > L.feitas ? '' : ' disabled') + '>' + IC.impressora + esc(txt) + '</button></div>';
+    }
+    montarArrasteFila();
+  }
+
+  // Duas (ou mais) impressoras: uma coluna para cada, cada uma com seus botões.
+  function renderImpVarias() {
+    var colunas = S.filas.map(function (L, t) {
+      var nome = nomeDe(L.imp);
+      var total = totalFila(L);
+      var rodando = L.estado === 'rodando';
+      var fim = L.estado === 'fim';
+      var atual = L.fila[L.feitas];
+      var titulo;
+      if (fim) titulo = '<b class="ok-txt">' + IC.ok + ' Pronta: saíram ' + plural(total, 'folha', 'folhas') + '</b>';
+      else if (rodando) titulo = '<b>Imprimindo a folha ' + Math.min(L.folhasProntas + 1, total) + ' de ' + total + '</b>';
+      else if (L.estado === 'sem-papel' || L.estado === 'erro') titulo = '<b>Parou na folha ' + Math.min(L.folhasProntas + 1, total) + ' de ' + total + '</b>';
+      else titulo = '<b>' + (L.folhasProntas ? 'Pausada na folha ' + (L.folhasProntas + 1) + ' de ' + total : plural(total, 'folha', 'folhas') + ' para imprimir') + '</b>';
+      var outra = S.filas.find(function (x) { return x !== L; });
+      var parada = L.estado === 'sem-papel' || L.estado === 'erro';
+      var botoes = '';
+      if (rodando) botoes = '<button class="btn btn-branco" data-acao="pausar" data-t="' + t + '"' + (L.pedirPausa ? ' disabled' : '') + '>' + (L.pedirPausa ? 'Vai parar depois desta folha…' : 'Pausar a ' + esc(nome)) + '</button>';
+      else if (!fim) {
+        var txt = parada || comecouTrilha(L) ? 'Continuar na ' + nome : 'Começar na ' + nome;
+        botoes = '<button class="btn ' + (parada ? 'btn-laranja' : 'btn-verde') + '" data-acao="imprimir" data-t="' + t + '"' + (L.fila.length > L.feitas ? '' : ' disabled') + '>' + IC.impressora + esc(txt) + '</button>' +
+          (outra && atual ? '<button class="btn btn-branco" data-acao="mandarOutra" data-t="' + t + '">Mandar o resto para a ' + esc(nomeDe(outra.imp)) + '</button>' : '');
+      }
+      return '<section class="trilha cor-' + corDe(L.imp) + '"><div class="trilha-cab"><span class="bola"></span>' + esc(nomeDe(L.imp, true)) + '<small>papel arroz</small></div>' +
+        '<div class="trilha-est">' + titulo +
+        '<div class="barra"><div style="width:' + (total ? Math.round(L.folhasProntas / total * 100) : 0) + '%"></div></div>' +
+        alertaTrilha(L, nome) + '<div class="trilha-botoes">' + botoes + '</div></div>' +
+        (fim ? '' : '<ol class="fila" id="fila' + t + '" data-t="' + t + '">' + linhasFila(L, t) + '</ol>') + '</section>';
+    }).join('');
+    var todas = tudoPronto();
+    conteudo.innerHTML = '<div class="imp-varias"><div class="titulo-linha"><h2>' + (todas ? 'Pedido pronto!' : 'Filas de impressão') + '</h2><span>' +
+      (todas ? 'Tudo impresso. O pedido ficou guardado em “Pedidos anteriores”.' : 'Cada impressora anda sozinha. Se uma parar, a outra continua.') + '</span></div>' +
+      '<div class="trilhas">' + colunas + '</div></div>';
+    var algumaRodando = S.filas.some(function (L) { return L.estado === 'rodando'; });
+    var paraComecar = S.filas.some(function (L) { return L.estado !== 'rodando' && L.estado !== 'fim' && L.fila.length > L.feitas; });
+    if (todas) {
+      rodape.innerHTML = '<button class="btn btn-branco" data-acao="repetir">Imprimir tudo de novo</button><button class="btn btn-azul" data-acao="novoPedido">Novo pedido</button>';
+    } else {
+      rodape.innerHTML = (algumaRodando ? '<button class="btn btn-branco" data-acao="pausar">Pausar tudo</button>' : '<button class="btn btn-branco" data-acao="irPrev">← Voltar à prévia</button>') +
+        '<div class="rodape-imp">' + (!algumaRodando && prontasTudo() ? '<button class="btn btn-branco" data-acao="recomecar">Imprimir tudo de novo</button>' : '') +
+        '<button class="btn btn-verde" data-acao="imprimir"' + (paraComecar ? '' : ' disabled') + '>' + IC.impressora + 'Imprimir tudo</button></div>';
     }
     montarArrasteFila();
   }
 
   function montarArrasteFila() {
-    var lista = document.getElementById('fila');
-    if (!lista) return;
-    lista.querySelectorAll('.fila-item').forEach(function (li) {
-      if (li.getAttribute('data-travado')) return;
-      li.addEventListener('pointerdown', function (e) {
-        if (e.button !== 0 || e.target.closest('button')) return;
-        e.preventDefault();
-        try { li.setPointerCapture(e.pointerId); } catch (err) { /* ok */ }
-        var r = lista.getBoundingClientRect();
-        var z = r.width / (lista.offsetWidth || 1);
-        var passo = li.offsetHeight + 10;
-        var y0 = e.clientY;
-        S.arrastando = true;
-        li.classList.add('arrastado');
-        function mexer(ev) {
-          var dy = (ev.clientY - y0) / z;
-          var prox = li.nextElementSibling;
-          var ant = li.previousElementSibling;
-          if (dy > passo / 2 && prox) { lista.insertBefore(prox, li); y0 += passo * z; dy -= passo; }
-          else if (dy < -passo / 2 && ant && !ant.getAttribute('data-travado')) { lista.insertBefore(li, ant); y0 -= passo * z; dy += passo; }
-          li.style.transform = 'translateY(' + dy + 'px)';
-          var lr = lista.getBoundingClientRect();
-          if (ev.clientY < lr.top + 30) lista.scrollTop -= 12;
-          else if (ev.clientY > lr.bottom - 30) lista.scrollTop += 12;
-        }
-        function soltar() {
-          li.removeEventListener('pointermove', mexer);
-          li.removeEventListener('pointerup', soltar);
-          li.removeEventListener('pointercancel', soltar);
-          li.classList.remove('arrastado');
-          li.style.transform = '';
-          var ordem = Array.prototype.map.call(lista.querySelectorAll('.fila-item'), function (x) { return x.getAttribute('data-id'); });
-          var porId = {};
-          S.fila.forEach(function (it, i) { if (i >= S.feitas) porId[it.id] = it; });
-          S.fila = S.fila.slice(0, S.feitas).concat(ordem.map(function (id) { return porId[id]; }).filter(Boolean));
-          S.arrastando = false;
-          S.renderPendente = false;
-          render();
-        }
-        li.addEventListener('pointermove', mexer);
-        li.addEventListener('pointerup', soltar);
-        li.addEventListener('pointercancel', soltar);
+    document.querySelectorAll('ol.fila[data-t]').forEach(function (lista) {
+      var L = S.filas[parseInt(lista.getAttribute('data-t'), 10)];
+      if (!L) return;
+      lista.querySelectorAll('.fila-item').forEach(function (li) {
+        if (li.getAttribute('data-travado')) return;
+        li.addEventListener('pointerdown', function (e) {
+          if (e.button !== 0 || e.target.closest('button')) return;
+          e.preventDefault();
+          try { li.setPointerCapture(e.pointerId); } catch (err) { /* ok */ }
+          var r = lista.getBoundingClientRect();
+          var z = r.width / (lista.offsetWidth || 1);
+          var passo = li.offsetHeight + 10;
+          var y0 = e.clientY;
+          S.arrastando = true;
+          li.classList.add('arrastado');
+          function mexer(ev) {
+            var dy = (ev.clientY - y0) / z;
+            var prox = li.nextElementSibling;
+            var ant = li.previousElementSibling;
+            if (dy > passo / 2 && prox) { lista.insertBefore(prox, li); y0 += passo * z; dy -= passo; }
+            else if (dy < -passo / 2 && ant && !ant.getAttribute('data-travado')) { lista.insertBefore(li, ant); y0 -= passo * z; dy += passo; }
+            li.style.transform = 'translateY(' + dy + 'px)';
+            var lr = lista.getBoundingClientRect();
+            if (ev.clientY < lr.top + 30) lista.scrollTop -= 12;
+            else if (ev.clientY > lr.bottom - 30) lista.scrollTop += 12;
+          }
+          function soltar() {
+            li.removeEventListener('pointermove', mexer);
+            li.removeEventListener('pointerup', soltar);
+            li.removeEventListener('pointercancel', soltar);
+            li.classList.remove('arrastado');
+            li.style.transform = '';
+            var ordem = Array.prototype.map.call(lista.querySelectorAll('.fila-item'), function (x) { return x.getAttribute('data-id'); });
+            var porId = {};
+            L.fila.forEach(function (it, i) { if (i >= L.feitas) porId[it.id] = it; });
+            L.fila = L.fila.slice(0, L.feitas).concat(ordem.map(function (id) { return porId[id]; }).filter(Boolean));
+            S.arrastando = false;
+            S.renderPendente = false;
+            render();
+          }
+          li.addEventListener('pointermove', mexer);
+          li.addEventListener('pointerup', soltar);
+          li.addEventListener('pointercancel', soltar);
+        });
       });
     });
   }
 
   // Espera a folha sair. Responde 'ok', 'sem-papel', 'erro' ou 'incerto' (não deu para ler a impressora).
-  async function esperarImpressora(jaEstavaNaFila) {
+  async function esperarImpressora(L, jaEstavaNaFila) {
     var inicio = Date.now();
     var viu = !!jaEstavaNaFila;
     var avisouDemora = false;
     var falhas = 0;
     for (;;) {
-      var r = await api.estadoImpressora(S.impressoraDoc || S.impressoraFila, S.documento);
+      var r = await api.estadoImpressora(L.impressoraDoc || L.imp, L.documento);
       var st = r && r.ok ? r.valor : { estado: 'desconhecido', temTrabalho: false, suportado: true };
       if (st.suportado === false) { await dormir(1500); return { estado: 'ok' }; }
       if (st.estado === 'desconhecido') {
@@ -1364,126 +1523,169 @@
         continue;
       }
       falhas = 0;
-      S.estadoImp = st;
+      L.estadoImp = st;
+      S.estadoImpPor[L.imp] = st;
+      if (L.imp === S.impressora.nome) S.estadoImp = st;
       renderChip();
       if (st.estado === 'sem-papel' || st.estado === 'erro' || st.estado === 'desligada') {
-        // Logo depois de clicar em "Imprimir o que está na fila", o Windows ainda pode estar mostrando
+        // Logo depois de clicar em continuar, o Windows ainda pode estar mostrando
         // o aviso antigo de falta de papel. Durante um tempo o app ignora o aviso e segue imprimindo.
-        if (Date.now() < (S.ignorarAvisoAte || 0)) { await dormir(2000); continue; }
+        if (Date.now() < (L.ignorarAvisoAte || 0)) { await dormir(2000); continue; }
         return { estado: st.estado === 'sem-papel' ? 'sem-papel' : 'erro', mensagem: st.mensagem };
       }
       if (st.temTrabalho) viu = true;
       var passou = Date.now() - inicio;
       if (!st.temTrabalho && (viu || passou > 8000)) return { estado: 'ok' };
-      if (!avisouDemora && passou > 180000) { avisouDemora = true; S.demorando = true; render(); }
+      if (!avisouDemora && passou > 180000) { avisouDemora = true; L.demorando = true; render(); }
       await dormir(2000);
     }
   }
 
   // Ao continuar depois de um problema: a folha que estava saindo ainda está na fila do Windows?
-  async function conferirFolhaPendente(retomando) {
-    if (!S.trabalhoPendente) return 'nada';
-    var r = await api.estadoImpressora(S.impressoraDoc || S.impressoraFila, S.documento);
+  async function conferirFolhaPendente(L, retomando) {
+    if (!L.trabalhoPendente) return 'nada';
+    var r = await api.estadoImpressora(L.impressoraDoc || L.imp, L.documento);
     var st = r && r.ok ? r.valor : null;
     if (st && st.suportado !== false && st.estado !== 'desconhecido' && st.temTrabalho) {
       // Continuando depois de faltar papel: a folha que estava parada sai da fila do Windows
       // e é mandada de novo, continuando da mesma folha.
       if (retomando && (st.trabalhoComErro || st.estado === 'sem-papel' || st.estado === 'erro')) {
-        await api.cancelarFolha(S.impressoraDoc || S.impressoraFila, S.documento);
+        await api.cancelarFolha(L.impressoraDoc || L.imp, L.documento);
         return 'reimprimir';
       }
       return 'esperar';
     }
-    var item = S.fila[S.feitas];
+    var item = L.fila[L.feitas];
     var f = item ? fotoPorId(item.id) : null;
     var saiu = await perguntar('A folha saiu certinha?',
-      'A folha ' + (S.folhaAtual + 1) + ' de ' + (item ? item.copias : 1) + ' da foto “' + (f ? f.nome : '') + '” estava sendo impressa quando parou.',
+      'A folha ' + (L.folhaAtual + 1) + ' de ' + (item ? item.copias : 1) + ' da foto “' + (f ? f.nome : '') + '”' + (S.filas.length > 1 ? ' na ' + nomeDe(L.imp) : '') + ' estava sendo impressa quando parou.',
       'Sim, saiu certinha', 'Não, imprimir de novo');
     if (saiu === null) return 'cancelar';
     return saiu ? 'saiu' : 'reimprimir';
   }
 
-  function contarFolhaPronta() {
-    var item = S.fila[S.feitas];
-    S.trabalhoPendente = false;
-    S.documento = '';
-    S.folhaAtual++;
-    S.folhasProntas++;
-    if (item && S.folhaAtual >= item.copias) { S.feitas++; S.folhaAtual = 0; }
+  function contarFolhaPronta(L) {
+    var item = L.fila[L.feitas];
+    L.trabalhoPendente = false;
+    L.documento = '';
+    L.folhaAtual++;
+    L.folhasProntas++;
+    if (item && L.folhaAtual >= item.copias) { L.feitas++; L.folhaAtual = 0; }
   }
 
-  async function rodarFila() {
-    if (S.loop) return;
-    var retomando = S.estado === 'sem-papel' || S.estado === 'erro' || S.trabalhoPendente;
-    S.loop = true;
-    S.pedirPausa = false;
-    S.alerta = '';
-    S.ignorarAvisoAte = retomando ? Date.now() + 30000 : 0;
+  async function rodarFila(L) {
+    if (!L || L.loop) return;
+    var retomando = L.estado === 'sem-papel' || L.estado === 'erro' || L.trabalhoPendente;
+    L.loop = true;
+    L.pedirPausa = false;
+    L.alerta = '';
+    L.ignorarAvisoAte = retomando ? Date.now() + 30000 : 0;
     try {
-      if (!S.impressoraFila || !(S.folhasProntas || S.trabalhoPendente)) {
+      if (!L.imp) {
         await atualizarImpressora(true);
-        S.impressoraFila = S.impressora.nome;
+        L.imp = S.impressora.nome;
       }
-      if (!S.impressoraFila) { avisar('Nenhuma impressora encontrada. Ligue a impressora e confira em Configurações.', 'erro'); return; }
-      var pendente = await conferirFolhaPendente(retomando);
+      if (!L.imp) { avisar('Nenhuma impressora encontrada. Ligue a impressora e confira em Configurações.', 'erro'); return; }
+      var pendente = await conferirFolhaPendente(L, retomando);
       if (pendente === 'cancelar') return;
-      if (pendente === 'saiu') contarFolhaPronta();
-      if (pendente === 'reimprimir') { S.trabalhoPendente = false; S.documento = ''; }
+      if (pendente === 'saiu') contarFolhaPronta(L);
+      if (pendente === 'reimprimir') { L.trabalhoPendente = false; L.documento = ''; }
       var esperarPendente = pendente === 'esperar';
-      while (S.feitas < S.fila.length) {
-        var item = S.fila[S.feitas];
-        if (S.folhaAtual >= item.copias) { S.feitas++; S.folhaAtual = 0; continue; }
-        if (S.pedirPausa && !S.trabalhoPendente) { S.estado = 'parado'; break; }
-        S.estado = 'rodando';
-        S.demorando = false;
+      while (L.feitas < L.fila.length) {
+        var item = L.fila[L.feitas];
+        if (L.folhaAtual >= item.copias) { L.feitas++; L.folhaAtual = 0; continue; }
+        if (L.pedirPausa && !L.trabalhoPendente) { L.estado = 'parado'; break; }
+        L.estado = 'rodando';
+        L.demorando = false;
         render();
-        if (!S.trabalhoPendente) {
-          if (!fotoPorId(item.id)) { S.estado = 'erro'; S.alerta = 'Uma foto da fila foi apagada da biblioteca. Tire-a da fila.'; break; }
-          var r = await api.imprimirFolha(item.id, item.qualidade, S.impressoraFila);
-          if (!r || !r.ok) { S.estado = 'erro'; S.alerta = (r && r.erro) || 'A impressora não aceitou a folha.'; break; }
-          S.trabalhoPendente = true;
-          S.documento = r.valor.documento || '';
-          S.impressoraDoc = r.valor.impressora || S.impressoraFila;
+        if (!L.trabalhoPendente) {
+          if (!fotoPorId(item.id)) { L.estado = 'erro'; L.alerta = 'Uma foto da fila foi apagada da biblioteca. Tire-a da fila.'; break; }
+          var r = await api.imprimirFolha(item.id, item.qualidade, L.imp);
+          if (!r || !r.ok) { L.estado = 'erro'; L.alerta = (r && r.erro) || 'A impressora não aceitou a folha.'; break; }
+          L.trabalhoPendente = true;
+          L.documento = r.valor.documento || '';
+          L.impressoraDoc = r.valor.impressora || L.imp;
           salvarPedido();
         }
-        var res = await esperarImpressora(esperarPendente);
+        var res = await esperarImpressora(L, esperarPendente);
         esperarPendente = false;
-        S.demorando = false;
-        if (res.estado !== 'ok') { S.estado = res.estado === 'sem-papel' ? 'sem-papel' : 'erro'; S.alerta = res.mensagem || ''; break; }
-        contarFolhaPronta();
+        L.demorando = false;
+        if (res.estado !== 'ok') { L.estado = res.estado === 'sem-papel' ? 'sem-papel' : 'erro'; L.alerta = res.mensagem || ''; break; }
+        contarFolhaPronta(L);
         salvarPedido();
       }
-      if (S.feitas >= S.fila.length && S.fila.length) {
-        S.estado = 'fim';
-        guardarNoHistorico();
-      } else if (S.estado === 'rodando') S.estado = 'parado';
+      if (L.feitas >= L.fila.length && L.fila.length) {
+        L.estado = 'fim';
+        if (tudoPronto()) guardarNoHistorico();
+      } else if (L.estado === 'rodando') L.estado = 'parado';
     } finally {
-      S.loop = false;
-      S.pedirPausa = false;
+      L.loop = false;
+      L.pedirPausa = false;
       salvarPedido();
       render();
       atualizarImpressora();
     }
   }
 
+  // Uma impressora parou: o que falta dela vai para a outra, que já começa a imprimir.
+  async function mandarParaOutra(L) {
+    var outra = S.filas.find(function (x) { return x !== L; });
+    if (!outra || L.loop || L.feitas >= L.fila.length) return;
+    if (L.trabalhoPendente) {
+      // A folha que estava parada nesta impressora sai da fila do Windows e vai para a outra.
+      await api.cancelarFolha(L.impressoraDoc || L.imp, L.documento);
+      L.trabalhoPendente = false;
+      L.documento = '';
+    }
+    var levar = [];
+    var atual = L.fila[L.feitas];
+    if (atual && L.folhaAtual > 0) {
+      levar.push(Object.assign({}, atual, { copias: atual.copias - L.folhaAtual, movido: true }));
+      L.fila[L.feitas] = Object.assign({}, atual, { copias: L.folhaAtual, movido: true });
+      L.feitas++;
+      L.folhaAtual = 0;
+    }
+    L.fila.slice(L.feitas).forEach(function (it) { levar.push(Object.assign({}, it)); S.imp[it.id] = outra.imp; });
+    L.fila = L.fila.slice(0, L.feitas);
+    levar.forEach(function (it) {
+      var ja = outra.fila.findIndex(function (x, i) { return i >= outra.feitas && x.id === it.id && !(i === outra.feitas && outra.folhaAtual > 0); });
+      if (ja >= 0) outra.fila[ja] = Object.assign({}, outra.fila[ja], { copias: outra.fila[ja].copias + it.copias, movido: true });
+      else outra.fila.push(it);
+    });
+    if (atual) S.imp[atual.id] = outra.imp;
+    L.estado = 'fim';
+    L.alerta = '';
+    if (!L.fila.length) S.filas = S.filas.filter(function (x) { return x !== L; });
+    if (outra.estado === 'fim') outra.estado = 'parado';
+    avisar(plural(levar.reduce(function (s, it) { return s + it.copias; }, 0), 'folha foi', 'folhas foram') + ' para a ' + nomeDe(outra.imp) + '.');
+    salvarPedido();
+    render();
+    if (outra.estado !== 'sem-papel' && outra.estado !== 'erro') rodarFila(outra);
+  }
+
   // ---------- pedido guardado e pedidos anteriores ----------
+  function dadosPedido() {
+    return {
+      quando: Date.now(), tela: S.tela, sel: S.sel, qtd: S.qtd, qual: S.qual, imp: S.imp,
+      filas: S.filas.map(trilhaParaGuardar)
+    };
+  }
   var salvarPedidoTimer = null;
   function salvarPedido() {
     clearTimeout(salvarPedidoTimer);
     salvarPedidoTimer = setTimeout(function () {
-      var vazio = !S.sel.length && !S.fila.length;
-      api.salvarPedido(vazio || S.estado === 'fim' ? null : {
-        quando: Date.now(), tela: S.tela, sel: S.sel, qtd: S.qtd, qual: S.qual, fila: S.fila, feitas: S.feitas,
-        folhaAtual: S.folhaAtual, folhasProntas: S.folhasProntas, trabalhoPendente: S.trabalhoPendente,
-        documento: S.documento, impressoraFila: S.impressoraFila, impressoraDoc: S.impressoraDoc
-      });
+      var vazio = !S.sel.length && !S.filas.length;
+      api.salvarPedido(vazio || tudoPronto() ? null : dadosPedido());
     }, 150);
   }
 
   function guardarNoHistorico() {
-    var itens = S.fila.map(function (it) {
-      var f = fotoPorId(it.id);
-      return { id: it.id, nome: f ? f.nome : '', copias: it.copias, qualidade: it.qualidade };
+    var itens = [];
+    S.filas.forEach(function (L) {
+      L.fila.forEach(function (it) {
+        var f = fotoPorId(it.id);
+        itens.push({ id: it.id, nome: f ? f.nome : '', copias: it.copias, qualidade: it.qualidade, impressora: L.imp });
+      });
     });
     api.guardarPedidoAnterior({ quando: Date.now(), itens: itens });
   }
@@ -1518,13 +1720,9 @@
           S.sel.push(it.id);
           S.qtd[it.id] = it.copias;
           S.qual[it.id] = it.qualidade;
+          if (it.impressora) S.imp[it.id] = it.impressora;
         });
-        S.fila = [];
-        S.folhasProntas = 0;
-        S.feitas = 0;
-        S.folhaAtual = 0;
-        S.trabalhoPendente = false;
-        S.estado = 'parado';
+        S.filas = [];
         var faltando = p.itens.length - S.sel.length;
         irPara('ped');
         if (faltando > 0) avisar(plural(faltando, 'foto desse pedido foi apagada', 'fotos desse pedido foram apagadas') + ' e ficou de fora.', 'erro');
@@ -1540,27 +1738,35 @@
     S.sel = p.sel.filter(existe);
     S.qtd = p.qtd || {};
     S.qual = p.qual || {};
-    var fila = (p.fila || []).filter(function (it) { return it && it.id; });
-    var restante = fila.slice(p.feitas || 0).reduce(function (s, it) { return s + it.copias; }, 0) - (p.folhaAtual || 0);
-    if (fila.length && (p.folhasProntas > 0 || p.trabalhoPendente) && restante > 0) {
+    S.imp = p.imp || {};
+    // Pedido guardado por versão antiga (uma fila só) vira uma fila da impressora dele.
+    var guardadas = Array.isArray(p.filas) ? p.filas : (p.fila ? [{ imp: p.impressoraFila || '', fila: p.fila, feitas: p.feitas, folhaAtual: p.folhaAtual,
+      folhasProntas: p.folhasProntas, trabalhoPendente: p.trabalhoPendente, documento: p.documento, impressoraDoc: p.impressoraDoc }] : []);
+    var filas = guardadas.map(function (g) {
+      var L = novaTrilha(g.imp);
+      CAMPOS_TRILHA.forEach(function (k) { if (g[k] != null) L[k] = g[k]; });
+      L.fila = (g.fila || []).filter(function (it) { return it && it.id; });
+      L.feitas = g.feitas || 0;
+      L.folhaAtual = g.folhaAtual || 0;
+      L.folhasProntas = g.folhasProntas || 0;
+      L.trabalhoPendente = !!g.trabalhoPendente;
+      L.estado = L.estado === 'fim' ? 'fim' : 'parado';
+      return L;
+    }).filter(function (L) { return L.fila.length; });
+    var prontas = filas.reduce(function (s, L) { return s + L.folhasProntas; }, 0);
+    var restante = filas.reduce(function (s, L) { return s + Math.max(0, totalFila(L) - L.folhasProntas); }, 0);
+    if (filas.length && (prontas > 0 || filas.some(function (L) { return L.trabalhoPendente; })) && restante > 0) {
       var sim = await perguntar('Continuar o pedido que ficou pela metade?',
-        'O app foi fechado no meio da impressão, ' + dataCurta(p.quando) + '. Já saíram ' + plural(p.folhasProntas || 0, 'folha', 'folhas') + ' e ' + (restante === 1 ? 'falta 1 folha' : 'faltam ' + restante + ' folhas') + '.',
+        'O app foi fechado no meio da impressão, ' + dataCurta(p.quando) + '. Já saíram ' + plural(prontas, 'folha', 'folhas') + ' e ' + (restante === 1 ? 'falta 1 folha' : 'faltam ' + restante + ' folhas') + '.',
         'Sim, continuar', 'Não, começar outro');
       if (sim) {
-        S.fila = fila;
-        S.feitas = p.feitas || 0;
-        S.folhaAtual = p.folhaAtual || 0;
-        S.folhasProntas = p.folhasProntas || 0;
-        S.trabalhoPendente = !!p.trabalhoPendente;
-        S.documento = p.documento || '';
-        S.impressoraFila = p.impressoraFila || '';
-        S.impressoraDoc = p.impressoraDoc || '';
-        S.estado = 'parado';
+        S.filas = filas;
         S.tela = 'imp';
       } else {
         S.sel = [];
         S.qtd = {};
         S.qual = {};
+        S.imp = {};
         api.salvarPedido(null);
       }
     }
@@ -1728,12 +1934,8 @@
     }
     texto.textContent = 'Pronto! O app vai fechar e abrir de novo já na versão ' + i.valor.nova + '. Suas fotos e o pedido continuam lá.';
     clearTimeout(salvarPedidoTimer);
-    var vazio = !S.sel.length && !S.fila.length;
-    await api.salvarPedido(vazio || S.estado === 'fim' ? null : {
-      quando: Date.now(), tela: S.tela, sel: S.sel, qtd: S.qtd, qual: S.qual, fila: S.fila, feitas: S.feitas,
-      folhaAtual: S.folhaAtual, folhasProntas: S.folhasProntas, trabalhoPendente: S.trabalhoPendente,
-      documento: S.documento, impressoraFila: S.impressoraFila, impressoraDoc: S.impressoraDoc
-    });
+    var vazio = !S.sel.length && !S.filas.length;
+    await api.salvarPedido(vazio || tudoPronto() ? null : dadosPedido());
     setTimeout(function () { api.reiniciarApp(); }, 2500);
   }
 
@@ -1836,6 +2038,8 @@
       S.sel = S.sel.filter(function (x) { return x !== id; });
       if (!S.sel.length) irPara('lib'); else render();
     },
+    impFoto: function (el) { S.imp[el.getAttribute('data-id')] = el.getAttribute('data-imp'); render(); },
+    impTodas: function (el) { var n = el.getAttribute('data-id'); S.sel.forEach(function (id) { S.imp[id] = n; }); render(); },
     qualFoto: function (el) { S.qual[el.getAttribute('data-id')] = el.getAttribute('data-q'); render(); },
     qualidadeTodas: async function (el) {
       var q = el.getAttribute('data-id');
@@ -1939,39 +2143,53 @@
     formaQtdMais: function () { var fm = formaDoFoco(); fm.qtd++; mudarForma(fm); },
     formaQtdMenos: function () { var fm = formaDoFoco(); fm.qtd--; mudarForma(fm); },
     formaEncher: function () { var fm = formaDoFoco(); fm.qtd = Layout.cabem(fm.w, fm.h); mudarForma(fm); },
-    imprimir: function () { rodarFila(); },
-    pausar: function () { S.pedirPausa = true; render(); },
+    imprimir: function (el) {
+      var t = el && el.getAttribute('data-t');
+      if (t != null) { rodarFila(S.filas[parseInt(t, 10)]); return; }
+      S.filas.forEach(function (L) { if (L.estado !== 'fim' && L.fila.length > L.feitas) rodarFila(L); });
+    },
+    pausar: function (el) {
+      var t = el && el.getAttribute('data-t');
+      S.filas.forEach(function (L, i) { if (L.loop && (t == null || String(i) === t)) L.pedirPausa = true; });
+      render();
+    },
+    mandarOutra: async function (el) {
+      var L = S.filas[parseInt(el.getAttribute('data-t'), 10)];
+      var outra = L && S.filas.find(function (x) { return x !== L; });
+      if (!outra) return;
+      var ok = await confirmar('Mandar para a ' + nomeDe(outra.imp) + '?', 'As ' + plural(faltam(L), 'folha que falta', 'folhas que faltam') + ' na ' + nomeDe(L.imp) + ' vão ser impressas na ' + nomeDe(outra.imp) + '.', 'Mandar para a ' + nomeDe(outra.imp));
+      if (ok) mandarParaOutra(L);
+    },
     recomecar: async function () {
       var ok = await confirmar('Imprimir tudo de novo?', 'A contagem volta para o começo e TODAS as fotos da fila serão impressas de novo, inclusive as que já saíram.', 'Imprimir tudo de novo');
-      if (ok) { S.impressoraFila = ''; montarFila(true); render(); }
+      if (ok) { montarFila(true); render(); }
     },
-    repetir: function () { S.impressoraFila = ''; montarFila(true); render(); },
-    filaMais: function (el) { var it = S.fila[parseInt(el.getAttribute('data-i'), 10)]; if (it) { it.copias = Math.min(999, it.copias + 1); S.qtd[it.id] = it.copias; render(); } },
-    filaMenos: function (el) { var it = S.fila[parseInt(el.getAttribute('data-i'), 10)]; if (it && it.copias > 1) { it.copias--; S.qtd[it.id] = it.copias; render(); } },
+    repetir: function () { montarFila(true); render(); },
+    filaMais: function (el) { var it = itemDoBotao(el); if (it) { it.copias = Math.min(999, it.copias + 1); if (!it.movido) S.qtd[it.id] = it.copias; render(); } },
+    filaMenos: function (el) { var it = itemDoBotao(el); if (it && it.copias > 1) { it.copias--; if (!it.movido) S.qtd[it.id] = it.copias; render(); } },
     filaTirar: async function (el) {
+      var L = S.filas[parseInt(el.getAttribute('data-t'), 10) || 0];
       var i = parseInt(el.getAttribute('data-i'), 10);
-      var it = S.fila[i];
-      if (!it || i < S.feitas) return;
+      var it = L && L.fila[i];
+      if (!it || i < L.feitas) return;
       var f = fotoPorId(it.id);
       var ok = await confirmar('Tirar da fila?', '“' + (f ? f.nome : 'Foto') + '” não vai ser impressa neste pedido.', 'Tirar da fila');
       if (!ok) return;
-      S.fila.splice(i, 1);
+      L.fila.splice(i, 1);
       S.sel = S.sel.filter(function (x) { return x !== it.id; });
-      if (S.feitas >= S.fila.length && S.folhasProntas > 0) { S.estado = 'fim'; guardarNoHistorico(); }
+      if (L.feitas >= L.fila.length) {
+        if (L.folhasProntas > 0) L.estado = 'fim';
+        else S.filas = S.filas.filter(function (x) { return x !== L; });
+        if (tudoPronto()) guardarNoHistorico();
+      }
       render();
     },
     novoPedido: function () {
       S.sel = [];
       S.qtd = {};
       S.qual = {};
-      S.fila = [];
-      S.feitas = 0;
-      S.folhaAtual = 0;
-      S.folhasProntas = 0;
-      S.trabalhoPendente = false;
-      S.documento = '';
-      S.impressoraFila = '';
-      S.estado = 'parado';
+      S.imp = {};
+      S.filas = [];
       api.salvarPedido(null);
       irPara('lib');
     }
@@ -2146,18 +2364,14 @@
 
   // Fechar o app: se tem impressão no meio, confirma antes. O pedido fica guardado para continuar depois.
   api.aoPedirFechar(async function () {
-    var falta = S.fila.length && S.estado !== 'fim' && (S.folhasProntas > 0 || S.loop) ? faltam() : 0;
+    var falta = S.filas.length && !tudoPronto() && (prontasTudo() > 0 || S.loop) ? faltam() : 0;
     if (S.loop || falta > 0) {
       var ok = await confirmar('Fechar o app?', (S.loop ? 'A impressão está em andamento. ' : '') + (falta === 1 ? 'Ainda falta 1 folha.' : 'Ainda faltam ' + falta + ' folhas.') + ' O pedido fica guardado e, quando abrir o app de novo, dá para continuar de onde parou.', 'Fechar mesmo assim');
       if (!ok) return;
     }
     clearTimeout(salvarPedidoTimer);
-    var vazio = !S.sel.length && !S.fila.length;
-    await api.salvarPedido(vazio || S.estado === 'fim' ? null : {
-      quando: Date.now(), tela: S.tela, sel: S.sel, qtd: S.qtd, qual: S.qual, fila: S.fila, feitas: S.feitas,
-      folhaAtual: S.folhaAtual, folhasProntas: S.folhasProntas, trabalhoPendente: S.trabalhoPendente,
-      documento: S.documento, impressoraFila: S.impressoraFila, impressoraDoc: S.impressoraDoc
-    });
+    var vazio = !S.sel.length && !S.filas.length;
+    await api.salvarPedido(vazio || tudoPronto() ? null : dadosPedido());
     api.fecharJanela();
   });
 
