@@ -2,10 +2,25 @@
 const fs = require('fs');
 const path = require('path');
 
-const PADRAO = { impressora: '', qualidade: 'alta', mostrarJanela: false, margem: 3, impressoraQualidade: { normal: '', alta: '', maxima: '' } };
+const PADRAO = { impressora: '', qualidade: 'alta', mostrarJanela: false, margem: 3, impressoraQualidade: { normal: '', alta: '', maxima: '' }, impressoras: {}, conhecidas: null };
+const CORES = ['a', 'l', 'v', 'r', 'c', 'm'];
 // Margem que a impressora não consegue imprimir, em mm (0 = impressão sem bordas).
 const MARGENS = [0, 3, 5];
 const QUALIDADES = ['normal', 'alta', 'maxima'];
+
+function limparImpressoras(o) {
+  const r = {};
+  if (!o || typeof o !== 'object') return r;
+  Object.keys(o).slice(0, 200).forEach((nome) => {
+    const x = o[nome] || {};
+    r[nome] = {
+      apelido: typeof x.apelido === 'string' ? x.apelido.trim().slice(0, 30) : '',
+      cor: CORES.includes(x.cor) ? x.cor : '',
+      usar: x.usar === true || x.usar === false ? x.usar : null
+    };
+  });
+  return r;
+}
 
 class Config {
   constructor(dir) {
@@ -27,7 +42,11 @@ class Config {
         const x = v.impressoraQualidade && v.impressoraQualidade[q];
         o[q] = typeof x === 'string' ? x : '';
         return o;
-      }, {})
+      }, {}),
+      // Como cada impressora aparece no app: apelido, cor e se é usada (null = o app decide).
+      impressoras: limparImpressoras(v.impressoras),
+      // Impressoras que o app já viu (para avisar quando aparece uma nova). null = ainda não olhou.
+      conhecidas: Array.isArray(v.conhecidas) ? v.conhecidas.filter((x) => typeof x === 'string').slice(0, 200) : null
     };
   }
 
@@ -57,4 +76,4 @@ function escolherImpressora(salva, lista) {
   return nomes[0] || '';
 }
 
-module.exports = { Config, escolherImpressora, QUALIDADES, MARGENS };
+module.exports = { Config, escolherImpressora, QUALIDADES, MARGENS, CORES };

@@ -5,7 +5,7 @@ const os = require('os');
 const path = require('path');
 const { Config, escolherImpressora } = require('../src/main/config');
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'cfg-teste-'));
-const PADRAO = { impressora: '', qualidade: 'alta', mostrarJanela: false, margem: 3, impressoraQualidade: { normal: '', alta: '', maxima: '' } };
+const PADRAO = { impressora: '', qualidade: 'alta', mostrarJanela: false, margem: 3, impressoraQualidade: { normal: '', alta: '', maxima: '' }, impressoras: {}, conhecidas: null };
 
 test('config padrão sem arquivo e em pasta inexistente', () => {
   const d = path.join(tmp(), 'a', 'b');
@@ -23,12 +23,27 @@ test('config estragada ou com tipos errados volta ao padrão', () => {
 test('salvar parcial, persistência e limpeza', () => {
   const d = tmp();
   const c = new Config(d);
-  assert.deepEqual(c.salvar({ impressora: 'EPSON L1250 Series', mostrarJanela: true, lixo: 1 }), { impressora: 'EPSON L1250 Series', qualidade: 'alta', mostrarJanela: true, margem: 3, impressoraQualidade: { normal: '', alta: '', maxima: '' } });
+  assert.deepEqual(c.salvar({ impressora: 'EPSON L1250 Series', mostrarJanela: true, lixo: 1 }), { impressora: 'EPSON L1250 Series', qualidade: 'alta', mostrarJanela: true, margem: 3, impressoraQualidade: { normal: '', alta: '', maxima: '' }, impressoras: {}, conhecidas: null });
   c.salvar({ qualidade: 'maxima' });
   c.salvar(null);
-  assert.deepEqual(new Config(d).obter(), { impressora: 'EPSON L1250 Series', qualidade: 'maxima', mostrarJanela: true, margem: 3, impressoraQualidade: { normal: '', alta: '', maxima: '' } });
+  assert.deepEqual(new Config(d).obter(), { impressora: 'EPSON L1250 Series', qualidade: 'maxima', mostrarJanela: true, margem: 3, impressoraQualidade: { normal: '', alta: '', maxima: '' }, impressoras: {}, conhecidas: null });
   const o = c.obter(); o.impressora = 'x';
   assert.equal(c.obter().impressora, 'EPSON L1250 Series');
+});
+
+test('impressoras: apelido, cor, usar e conhecidas são limpos', () => {
+  const c = new Config(tmp());
+  const v = c.salvar({
+    impressoras: { 'EPSON L4150 Series': { apelido: '  Fotos  ', cor: 'l', usar: true }, 'PDF': { usar: false, cor: 'rosa', apelido: 5 }, 'X': null },
+    conhecidas: ['EPSON L4150 Series', 3, 'PDF']
+  });
+  assert.deepEqual(v.impressoras, {
+    'EPSON L4150 Series': { apelido: 'Fotos', cor: 'l', usar: true },
+    PDF: { apelido: '', cor: '', usar: false },
+    X: { apelido: '', cor: '', usar: null }
+  });
+  assert.deepEqual(v.conhecidas, ['EPSON L4150 Series', 'PDF']);
+  assert.equal(c.salvar({ impressoras: { A: { apelido: 'x'.repeat(50) } } }).impressoras.A.apelido.length, 30);
 });
 
 test('escolherImpressora: prioridades', () => {
