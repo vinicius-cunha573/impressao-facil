@@ -1,9 +1,11 @@
 name: Publicar versão
-# Ao enviar uma etiqueta v1.2.3, monta o pacote de atualização e cria a Release
-# que o botão "Procurar atualização" do app baixa.
+# Quando a versão do package.json muda no main, monta o pacote de atualização
+# e cria a Release que o botão "Procurar atualização" do app baixa.
 on:
   push:
-    tags: ['v*']
+    branches: [main]
+    paths: ['package.json']
+  workflow_dispatch:
 permissions:
   contents: write
 jobs:
@@ -14,16 +16,22 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Conferir versão
-        run: |
-          V=$(node -p "require('./package.json').version")
-          test "v$V" = "${GITHUB_REF_NAME}" || { echo "package.json diz $V, etiqueta é ${GITHUB_REF_NAME}"; exit 1; }
-      - name: Montar pacote
-        run: node ferramentas/publicar-versao.js --so-montar
-      - name: Criar Release
+      - name: Ver se a versão já foi publicada
+        id: versao
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           V=$(node -p "require('./package.json').version")
-          gh release create "${GITHUB_REF_NAME}" --title "Versão $V" --notes "Versão $V" \
+          echo "v=$V" >> "$GITHUB_OUTPUT"
+          if gh release view "v$V" >/dev/null 2>&1; then echo "nova=nao" >> "$GITHUB_OUTPUT"; else echo "nova=sim" >> "$GITHUB_OUTPUT"; fi
+      - name: Montar pacote
+        if: steps.versao.outputs.nova == 'sim'
+        run: node ferramentas/publicar-versao.js --so-montar
+      - name: Criar Release
+        if: steps.versao.outputs.nova == 'sim'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V=${{ steps.versao.outputs.v }}
+          gh release create "v$V" --target "$GITHUB_SHA" --title "Versão $V" --notes "Versão $V" \
             "dist/impressao-facil-app-$V.zip" "dist/impressao-facil-app-$V.zip.sha256"
