@@ -20,6 +20,7 @@ contextBridge.exposeInMainWorld('api', {
   impressoras: chamar('impressora:listar'),
   estadoImpressora: chamar('impressora:estado'),
   imprimirFolha: chamar('impressora:imprimirFolha'),
+  anotar: chamar('registro:anotar'),
   cancelarFolha: chamar('impressora:cancelarFolha'),
   versaoApp: chamar('atualizacao:versao'),
   procurarAtualizacao: chamar('atualizacao:procurar'),

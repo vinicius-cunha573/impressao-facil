@@ -86,7 +86,7 @@ const PADRAO = [
   { esperar: 2500 },
   { foto: '07-imprimindo' },
   { estado: { estado: 'sem-papel', temTrabalho: true, trabalhoComErro: true, mensagem: 'A impressora está sem papel.' } },
-  { esperar: 4000 },
+  { esperar: 9000 },
   { foto: '08-sem-papel' },
   // Papel reposto, mas o Windows ainda mostra o aviso antigo por alguns segundos:
   // o app deve tirar a folha parada da fila, mandar de novo e seguir sem perguntar nada.

@@ -205,6 +205,7 @@ async function folhaEmImagem(w) {
 }
 
 // Anota o que aconteceu em cada folha (ajuda a descobrir problemas com a impressora).
+const ultimaLeitura = {};
 function anotar(texto) {
   try {
     const arq = caminhoExtra('impressao-registro.txt');
@@ -298,8 +299,13 @@ function registrarIpc() {
   tratar('impressora:estado', async (impressora, documento) => {
     const nome = impressora || (await impressoraAtual()).nome;
     const st = TESTE.estadoArquivo ? Object.assign({ suportado: true }, estadoFalso(nome)) : await estadoImpressora.consultar(nome, documento);
+    // Anota no registro toda leitura com problema (só quando muda), para entender paradas.
+    const linha = st.estado === 'livre' || st.estado === 'imprimindo' ? '' : st.estado + ' ' + (st.detalhe || st.mensagem || '');
+    if (linha && ultimaLeitura[nome] !== linha) anotar('estado impressora="' + nome + '"' + (documento ? ' folha ' + documento : '') + ': ' + linha);
+    ultimaLeitura[nome] = linha;
     return Object.assign({ impressora: nome }, st);
   });
+  tratar('registro:anotar', (texto) => { anotar(String(texto || '').slice(0, 500)); return true; });
   tratar('atualizacao:versao', () => atualizacao.VERSAO);
   tratar('atualizacao:procurar', () => atualizacao.procurar());
   tratar('atualizacao:instalar', () => atualizacao.instalar());

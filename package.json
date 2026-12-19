@@ -1,6 +1,6 @@
 {
   "name": "impressao-facil",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "Imprime fotos A4 direto na impressora, com biblioteca de pastas e fila",
   "main": "src/inicio.js",
   "scripts": {

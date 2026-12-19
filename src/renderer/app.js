@@ -1620,23 +1620,28 @@
     });
   }
 
-  // Espera a folha sair. Responde 'ok', 'sem-papel', 'erro' ou 'incerto' (não deu para ler a impressora).
+  function anotar(t) { if (api.anotar) api.anotar(t); }
+
+  // Espera a folha sair. Responde 'ok', 'sem-papel', 'erro', 'desligada' ou 'incerto' (não deu para ler a impressora).
+  // Um aviso de problema só para a fila se continuar aparecendo por alguns segundos: o Windows às vezes
+  // mostra um erro de um instante (ou a consulta falha) enquanto a impressora segue imprimindo normalmente.
   async function esperarImpressora(L, jaEstavaNaFila) {
     var inicio = Date.now();
     var viu = !!jaEstavaNaFila;
     var avisouDemora = false;
-    var falhas = 0;
+    var ultimaBoa = Date.now();
+    var problema = null, problemaDesde = 0, problemaVezes = 0;
     for (;;) {
       var r = await api.estadoImpressora(L.impressoraDoc || L.imp, L.documento);
       var st = r && r.ok ? r.valor : { estado: 'desconhecido', temTrabalho: false, suportado: true };
       if (st.suportado === false) { await dormir(1500); return { estado: 'ok' }; }
       if (st.estado === 'desconhecido') {
-        falhas++;
-        if (falhas >= 4) return { estado: 'incerto', mensagem: 'Não consegui ver se a impressora terminou a folha.' };
+        // Sem resposta do Windows: continua esperando. Só desiste depois de 2 minutos sem nenhuma leitura.
+        if (Date.now() - ultimaBoa > 120000) return { estado: 'incerto', mensagem: 'Não consegui ver se a impressora terminou a folha.' };
         await dormir(2500);
         continue;
       }
-      falhas = 0;
+      ultimaBoa = Date.now();
       L.estadoImp = st;
       S.estadoImpPor[L.imp] = st;
       if (L.imp === principal()) S.estadoImp = st;
@@ -1645,8 +1650,17 @@
         // Logo depois de clicar em continuar, o Windows ainda pode estar mostrando
         // o aviso antigo de falta de papel. Durante um tempo o app ignora o aviso e segue imprimindo.
         if (Date.now() < (L.ignorarAvisoAte || 0)) { await dormir(2000); continue; }
-        return { estado: st.estado === 'sem-papel' || st.estado === 'desligada' ? st.estado : 'erro', mensagem: st.mensagem };
+        if (problema !== st.estado) { problema = st.estado; problemaDesde = Date.now(); problemaVezes = 0; }
+        problemaVezes++;
+        // Falta de papel na própria folha é confirmada rápido; um erro geral da impressora precisa durar mais.
+        var precisa = st.estado === 'sem-papel' ? 6000 : (st.trabalhoComErro ? 10000 : 30000);
+        if (problemaVezes >= 3 && Date.now() - problemaDesde >= precisa) {
+          return { estado: st.estado, mensagem: st.mensagem };
+        }
+        await dormir(2000);
+        continue;
       }
+      problema = null;
       if (st.temTrabalho) viu = true;
       var passou = Date.now() - inicio;
       if (!st.temTrabalho && (viu || passou > 8000)) return { estado: 'ok' };
@@ -1717,6 +1731,12 @@
           // Não manda folha para impressora desligada: a coluna fica parada esperando você decidir.
           var antesDe = await api.estadoImpressora(L.imp);
           if (antesDe && antesDe.ok && antesDe.valor && antesDe.valor.estado === 'desligada') {
+            // Confere de novo daqui a pouco: pode ser só um instante.
+            await dormir(3000);
+            antesDe = await api.estadoImpressora(L.imp);
+          }
+          if (antesDe && antesDe.ok && antesDe.valor && antesDe.valor.estado === 'desligada') {
+            anotar('fila ' + L.imp + ' esperando: impressora desligada antes da folha');
             S.estadoImpPor[L.imp] = antesDe.valor;
             L.estado = 'desligada';
             L.alerta = antesDe.valor.mensagem || '';
@@ -1732,7 +1752,12 @@
         var res = await esperarImpressora(L, esperarPendente);
         esperarPendente = false;
         L.demorando = false;
-        if (res.estado !== 'ok') { L.estado = res.estado === 'sem-papel' || res.estado === 'desligada' ? res.estado : 'erro'; L.alerta = res.mensagem || ''; break; }
+        if (res.estado !== 'ok') {
+          anotar('fila ' + L.imp + ' parou na folha ' + L.documento + ': ' + res.estado + ' ' + (res.mensagem || ''));
+          L.estado = res.estado === 'sem-papel' || res.estado === 'desligada' ? res.estado : 'erro';
+          L.alerta = res.mensagem || '';
+          break;
+        }
         contarFolhaPronta(L);
         salvarPedido();
       }

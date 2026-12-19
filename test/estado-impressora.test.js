@@ -5,13 +5,13 @@ const ok = (o) => Object.assign({ achou: true, trabalhos: [], status: 3, erro: 2
 const est = (o) => interpretar(ok(o)).estado;
 
 test('impressora não encontrada / saída inválida', () => {
-  assert.equal(interpretar(null).estado, 'desligada');
-  assert.equal(interpretar({}).estado, 'desligada');
-  assert.equal(interpretar({ achou: false, trabalhos: ['Printing'] }).estado, 'desligada');
+  assert.equal(interpretar(null).estado, 'desconhecido');
+  assert.equal(interpretar({}).estado, 'desconhecido');
+  assert.equal(interpretar({ achou: false, trabalhos: ['Printing'] }).estado, 'desconhecido');
 });
 
 test('fila vazia: [], null, ausente', () => {
-  assert.deepEqual(interpretar(ok({ trabalhos: [] })), { estado: 'livre', temTrabalho: false, mensagem: '', trabalhoComErro: false });
+  assert.deepEqual(interpretar(ok({ trabalhos: [] })), { estado: 'livre', temTrabalho: false, mensagem: '', trabalhoComErro: false, detalhe: 'status=3 erro=2 offline=false trabalhos=[]' });
   assert.equal(est({ trabalhos: null }), 'livre');
   assert.equal(est({ trabalhos: undefined }), 'livre');
 });

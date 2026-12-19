@@ -47,16 +47,20 @@ function terminado(t) {
 }
 
 function interpretar(bruto) {
+  // Se a consulta ao Windows falhou no meio, a impressora "some" por um instante.
+  // Isso não quer dizer que ela desligou: o app trata como leitura que não deu certo.
   if (!bruto || !bruto.achou) {
-    return { estado: 'desligada', temTrabalho: false, mensagem: 'O Windows não encontrou a impressora.' };
+    return { estado: 'desconhecido', temTrabalho: false, mensagem: 'O Windows não respondeu sobre a impressora.', detalhe: 'achou=false' };
   }
-  const textos = listaTrabalhos(bruto.trabalhos).filter((t) => !terminado(t));
+  const todos = listaTrabalhos(bruto.trabalhos);
+  const textos = todos.filter((t) => !terminado(t));
   const temTrabalho = textos.length > 0;
   const tem = (palavra) => textos.some((t) => t.includes(palavra));
   // A própria folha do app está parada com problema na fila do Windows?
   const trabalhoComErro = ['paperout', 'error', 'userintervention', 'blocked', 'offline'].some(tem);
   const r = interpretarEstado(bruto, textos, temTrabalho, tem);
   r.trabalhoComErro = trabalhoComErro;
+  r.detalhe = 'status=' + bruto.status + ' erro=' + bruto.erro + ' offline=' + !!bruto.offline + ' trabalhos=[' + todos.join(' | ') + ']';
   return r;
 }
 
@@ -87,7 +91,7 @@ function consultar(nomeImpressora, documento) {
   if (emAndamento.has(chave)) return emAndamento.get(chave);
   const p = new Promise((resolve) => {
     execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', SCRIPT], {
-      timeout: 15000, windowsHide: true,
+      timeout: 30000, windowsHide: true,
       env: Object.assign({}, process.env, { IF_IMPRESSORA: nomeImpressora, IF_DOCUMENTO: documento || '' })
     }, (erro, saida) => {
       if (erro) {
