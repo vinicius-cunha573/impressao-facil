@@ -206,6 +206,7 @@ async function folhaEmImagem(w) {
 
 // Anota o que aconteceu em cada folha (ajuda a descobrir problemas com a impressora).
 const ultimaLeitura = {};
+const limpezasFalsas = [];
 function anotar(texto) {
   try {
     const arq = caminhoExtra('impressao-registro.txt');
@@ -305,6 +306,13 @@ function registrarIpc() {
     ultimaLeitura[nome] = linha;
     return Object.assign({ impressora: nome }, st);
   });
+  tratar('impressora:limparFilaApp', async (motivo, impressora) => {
+    const r = TESTE.estadoArquivo ? { tirou: 0, resta: 0 } : await estadoImpressora.limparDoApp(impressora);
+    anotar('limpar fila do app (' + String(motivo || '') + '): tirou=' + r.tirou + ' resta=' + r.resta + (r.falhou ? ' falhou' : ''));
+    if (TESTE.estadoArquivo) limpezasFalsas.push(String(motivo || ''));
+    return r;
+  });
+  tratar('teste:limpezas', () => limpezasFalsas.slice());
   tratar('registro:anotar', (texto) => { anotar(String(texto || '').slice(0, 500)); return true; });
   tratar('atualizacao:versao', () => atualizacao.VERSAO);
   tratar('atualizacao:procurar', () => atualizacao.procurar());

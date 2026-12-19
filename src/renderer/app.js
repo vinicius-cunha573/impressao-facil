@@ -1621,6 +1621,12 @@
   }
 
   function anotar(t) { if (api.anotar) api.anotar(t); }
+  // Tira da fila do Windows (e da Epson) as folhas que o app mandou e ainda estão lá.
+  async function limparFilaApp(motivo) {
+    if (!api.limparFilaApp) return 0;
+    var r = await api.limparFilaApp(motivo);
+    return r && r.ok && r.valor ? r.valor.tirou || 0 : 0;
+  }
 
   // Espera a folha sair. Responde 'ok', 'sem-papel', 'erro', 'desligada' ou 'incerto' (não deu para ler a impressora).
   // Um aviso de problema só para a fila se continuar aparecendo por alguns segundos: o Windows às vezes
@@ -2153,6 +2159,7 @@
     clearTimeout(salvarPedidoTimer);
     var vazio = !S.sel.length && !S.filas.length;
     await api.salvarPedido(vazio || tudoPronto() ? null : dadosPedido());
+    await limparFilaApp('atualizar');
     setTimeout(function () { api.reiniciarApp(); }, 2500);
   }
 
@@ -2379,9 +2386,12 @@
     },
     recomecar: async function () {
       var ok = await confirmar('Imprimir tudo de novo?', 'A contagem volta para o começo e TODAS as fotos da fila serão impressas de novo, inclusive as que já saíram.', 'Imprimir tudo de novo');
-      if (ok) { montarFila(true); render(); }
+      if (!ok) return;
+      await limparFilaApp('imprimir tudo de novo');
+      montarFila(true);
+      render();
     },
-    repetir: function () { montarFila(true); render(); },
+    repetir: async function () { await limparFilaApp('imprimir tudo de novo'); montarFila(true); render(); },
     filaMais: function (el) { var it = itemDoBotao(el); if (it) { it.copias = Math.min(999, it.copias + 1); if (!it.movido) S.qtd[it.id] = it.copias; render(); } },
     filaMenos: function (el) { var it = itemDoBotao(el); if (it && it.copias > 1) { it.copias--; if (!it.movido) S.qtd[it.id] = it.copias; render(); } },
     filaTirar: async function (el) {
@@ -2402,6 +2412,7 @@
       render();
     },
     novoPedido: function () {
+      if (S.filas.some(function (L) { return L.trabalhoPendente; })) limparFilaApp('novo pedido');
       S.sel = [];
       S.qtd = {};
       S.qual = {};
@@ -2574,7 +2585,10 @@
     var v = api.versaoApp ? await api.versaoApp() : null;
     if (v && v.ok) S.versao = v.valor;
     await recarregarBiblioteca();
+    // Folhas que ficaram presas na impressora da vez anterior (antes de atualizar ou fechar) saem da fila.
+    var tirou = await limparFilaApp('abrir o app');
     await retomarPedidoGuardado();
+    if (tirou) avisar(plural(tirou, 'folha antiga foi tirada', 'folhas antigas foram tiradas') + ' da fila da impressora.', '', 6000);
     render();
     atualizarImpressora();
   })();
@@ -2587,8 +2601,10 @@
       if (!ok) return;
     }
     clearTimeout(salvarPedidoTimer);
+    S.filas.forEach(function (L) { if (L.loop) L.pedirPausa = true; });
     var vazio = !S.sel.length && !S.filas.length;
     await api.salvarPedido(vazio || tudoPronto() ? null : dadosPedido());
+    await limparFilaApp('fechar o app');
     api.fecharJanela();
   });
 

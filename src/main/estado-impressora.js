@@ -131,4 +131,32 @@ function cancelar(nomeImpressora, documento) {
   });
 }
 
-module.exports = { interpretar, consultar, textoStatus, cancelar };
+// Tira da fila do Windows TODAS as folhas que o app mandou (nome "ImpressaoFacil-..."), em todas as impressoras.
+// Usado ao abrir, ao atualizar, ao fechar, em "Novo pedido" e em "Imprimir tudo de novo", para nenhuma folha
+// antiga ficar presa na Epson segurando as novas. Folhas de outros programas (Corel, Word…) não são tocadas.
+const SCRIPT_LIMPAR = [
+  "$ErrorActionPreference = 'SilentlyContinue'",
+  "$nomes = @(Get-Printer | ForEach-Object { $_.Name })",
+  "if ($env:IF_IMPRESSORA) { $nomes = @($env:IF_IMPRESSORA) }",
+  "$tirou = 0",
+  "foreach ($n in $nomes) { $js = @(Get-PrintJob -PrinterName $n | Where-Object { $_.DocumentName -like 'ImpressaoFacil-*' }); foreach ($j in $js) { Remove-PrintJob -InputObject $j; $tirou++ } }",
+  "Start-Sleep -Milliseconds 800",
+  "$resta = 0",
+  "foreach ($n in $nomes) { $resta += @(Get-PrintJob -PrinterName $n | Where-Object { $_.DocumentName -like 'ImpressaoFacil-*' }).Count }",
+  "Write-Output ([string]$tirou + '|' + [string]$resta)"
+].join('; ');
+
+function limparDoApp(nomeImpressora) {
+  if (process.platform !== 'win32') return Promise.resolve({ tirou: 0, resta: 0 });
+  return new Promise((resolve) => {
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', SCRIPT_LIMPAR], {
+      timeout: 30000, windowsHide: true,
+      env: Object.assign({}, process.env, { IF_IMPRESSORA: nomeImpressora || '' })
+    }, (erro, saida) => {
+      const m = /(\d+)\|(\d+)/.exec(String(saida || ''));
+      resolve(m ? { tirou: Number(m[1]), resta: Number(m[2]) } : { tirou: 0, resta: 0, falhou: true });
+    });
+  });
+}
+
+module.exports = { interpretar, consultar, textoStatus, cancelar, limparDoApp };
