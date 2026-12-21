@@ -77,7 +77,9 @@ function criarJanela() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: true
+      sandbox: true,
+      // Continua vigiando a impressora com o app minimizado ou atrás de outra janela.
+      backgroundThrottling: false
     }
   });
   janela.setMenuBarVisibility(false);

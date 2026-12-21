@@ -1467,10 +1467,10 @@
       return '<div class="alerta-papel alerta-desl" role="alert"><b>A ' + esc(nome || nomeDe(L.imp)) + ' está desligada</b><span>Ligue a impressora e clique em <strong>' + (nome ? 'Continuar na ' + esc(nome) : 'Imprimir o que está na fila') + '</strong>' + (destinosDe(L).length ? ', ou mande as folhas para outra' : '') + '. O app não manda folha para impressora desligada.</span></div>';
     }
     if (L.estado === 'sem-papel') {
-      return '<div class="alerta-papel" role="alert"><b>' + (nome ? 'A ' + esc(nome) + ' está sem papel' : 'Acabou o papel') + '</b><span>Coloque mais papel ' + (nome ? 'nela' : 'na impressora') + ' e clique em <strong>' + (nome ? 'Continuar na ' + esc(nome) : 'Imprimir o que está na fila') + '</strong>. O app continua da folha onde parou.</span></div>';
+      return '<div class="alerta-papel" role="alert"><b>' + (nome ? 'A ' + esc(nome) + ' está sem papel' : 'Acabou o papel') + '</b><span>Coloque mais papel ' + (nome ? 'nela' : 'na impressora') + ' e aperte o botão da impressora. O app percebe e continua sozinho, da folha onde parou. Se preferir, clique em <strong>' + (nome ? 'Continuar na ' + esc(nome) : 'Imprimir o que está na fila') + '</strong>.</span></div>';
     }
     if (L.estado === 'erro') {
-      return '<div class="alerta-papel alerta-erro" role="alert"><b>' + (nome ? 'A ' + esc(nome) + ' parou' : 'A impressão parou') + '</b><span>' + esc(L.alerta) + ' Depois clique em <strong>' + (nome ? 'Continuar na ' + esc(nome) : 'Imprimir o que está na fila') + '</strong>.</span></div>';
+      return '<div class="alerta-papel alerta-erro" role="alert"><b>' + (nome ? 'A ' + esc(nome) + ' parou' : 'A impressão parou') + '</b><span>' + esc(L.alerta) + (L.erroImpressora ? ' Resolva na impressora: quando ela voltar a ficar pronta, o app continua sozinho. Ou clique em <strong>' : ' Depois clique em <strong>') + (nome ? 'Continuar na ' + esc(nome) : 'Imprimir o que está na fila') + '</strong>.</span></div>';
     }
     if (L.estado === 'rodando' && L.demorando) {
       return '<div class="alerta-papel" role="status"><b>Está demorando</b><span>Veja se acabou o papel ou se a impressora está piscando. Se estiver, coloque papel e aperte o botão dela. O app continua esperando.</span></div>';
@@ -1676,7 +1676,7 @@
   }
 
   // Ao continuar depois de um problema: a folha que estava saindo ainda está na fila do Windows?
-  async function conferirFolhaPendente(L, retomando) {
+  async function conferirFolhaPendente(L, retomando, sozinho) {
     if (!L.trabalhoPendente) return 'nada';
     var r = await api.estadoImpressora(L.impressoraDoc || L.imp, L.documento);
     var st = r && r.ok ? r.valor : null;
@@ -1689,6 +1689,9 @@
       }
       return 'esperar';
     }
+    // Continuando sozinho: a impressora saiu do erro e a folha parada já saiu da fila do Windows,
+    // ou seja, a Epson terminou de imprimir aquela folha depois que o papel foi reposto.
+    if (sozinho) return 'saiu';
     var item = L.fila[L.feitas];
     var f = item ? fotoPorId(item.id) : null;
     var saiu = await perguntar('A folha saiu certinha?',
@@ -1707,12 +1710,14 @@
     if (item && L.folhaAtual >= item.copias) { L.feitas++; L.folhaAtual = 0; }
   }
 
-  async function rodarFila(L) {
+  async function rodarFila(L, sozinho) {
     if (!L || L.loop) return;
     var retomando = parada(L) || L.trabalhoPendente;
     L.loop = true;
     L.pedirPausa = false;
     L.alerta = '';
+    L.erroImpressora = false;
+    L.voltou = 0;
     L.ignorarAvisoAte = retomando ? Date.now() + 30000 : 0;
     try {
       if (!L.imp) {
@@ -1720,7 +1725,7 @@
         L.imp = principal();
       }
       if (!L.imp) { avisar('Nenhuma impressora encontrada. Ligue a impressora e confira em Configurações.', 'erro'); return; }
-      var pendente = await conferirFolhaPendente(L, retomando);
+      var pendente = await conferirFolhaPendente(L, retomando, sozinho);
       if (pendente === 'cancelar') return;
       if (pendente === 'saiu') contarFolhaPronta(L);
       if (pendente === 'reimprimir') { L.trabalhoPendente = false; L.documento = ''; }
@@ -1762,6 +1767,8 @@
           anotar('fila ' + L.imp + ' parou na folha ' + L.documento + ': ' + res.estado + ' ' + (res.mensagem || ''));
           L.estado = res.estado === 'sem-papel' || res.estado === 'desligada' ? res.estado : 'erro';
           L.alerta = res.mensagem || '';
+          // Parou por aviso da própria impressora: o app vigia e continua sozinho quando ela voltar.
+          L.erroImpressora = res.estado === 'sem-papel' || res.estado === 'erro';
           break;
         }
         contarFolhaPronta(L);
@@ -2589,6 +2596,35 @@
   window.addEventListener('resize', function () {
     if (S.tela === 'prev' && !S.arrastando && !(document.activeElement && document.activeElement.classList.contains('cm-input'))) render();
   });
+
+  // Fila parada por falta de papel ou erro da impressora: confere a cada 3 segundos e, quando a impressora
+  // volta a ficar pronta (papel reposto, botão da Epson apertado), continua sozinha, sem clicar no app.
+  var vigiando = false;
+  async function vigiarParadas() {
+    if (vigiando) return;
+    vigiando = true;
+    try {
+      for (var L of S.filas.slice()) {
+        if (L.loop || !L.erroImpressora || !(L.estado === 'sem-papel' || L.estado === 'erro') || L.feitas >= L.fila.length) { L.voltou = 0; continue; }
+        var r = await api.estadoImpressora(L.impressoraDoc || L.imp, L.trabalhoPendente ? L.documento : undefined);
+        var st = r && r.ok ? r.valor : null;
+        if (!st || st.suportado === false || st.estado === 'desconhecido') continue;
+        S.estadoImpPor[L.imp] = st;
+        var pronta = (st.estado === 'livre' || st.estado === 'imprimindo') && !st.trabalhoComErro;
+        if (!pronta) { L.voltou = 0; continue; }
+        // Duas leituras seguidas sem erro, para não continuar por causa de um instante.
+        L.voltou = (L.voltou || 0) + 1;
+        if (L.voltou < 2 || L.loop || !L.erroImpressora) continue;
+        L.voltou = 0;
+        anotar('fila ' + L.imp + ' continuou sozinha: impressora pronta de novo (' + st.estado + (st.temTrabalho ? ', folha parada voltou a sair' : '') + ')');
+        rodarFila(L, true);
+      }
+    } finally {
+      vigiando = false;
+      renderChip();
+    }
+  }
+  setInterval(vigiarParadas, 3000);
 
   // Confere a impressora de tempos em tempos, quando não está imprimindo.
   setInterval(function () { if (!S.loop && document.visibilityState === 'visible') atualizarImpressora(); }, 20000);
