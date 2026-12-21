@@ -14,6 +14,13 @@
   var img = document.getElementById('foto');
 
   function erro() { document.title = 'erro'; }
+
+  // Folha que vira imagem: amplia a folha A4 para ocupar exatamente a largura da janela.
+  if (q.get('r') === '1') {
+    var ampliar = function () { folha.style.zoom = String(window.innerWidth / (210 / 25.4 * 96)); };
+    ampliar();
+    window.addEventListener('resize', ampliar);
+  }
   // Pronto só depois que as letras dos textos carregaram.
   function pronto() {
     var f = document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve();

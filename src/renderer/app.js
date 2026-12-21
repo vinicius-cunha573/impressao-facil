@@ -1918,7 +1918,22 @@
     }).filter(function (L) { return L.fila.length; });
     var prontas = filas.reduce(function (s, L) { return s + L.folhasProntas; }, 0);
     var restante = filas.reduce(function (s, L) { return s + Math.max(0, totalFila(L) - L.folhasProntas); }, 0);
-    if (filas.length && (prontas > 0 || filas.some(function (L) { return L.trabalhoPendente; })) && restante > 0) {
+    var comecou = prontas > 0 || filas.some(function (L) { return L.trabalhoPendente; });
+    if (p.atualizacao) {
+      // Voltou de uma atualização: tudo continua como estava, sem perguntar nada.
+      if (filas.length && restante > 0) { S.filas = filas; S.tela = 'imp'; }
+      else if (S.sel.length) S.tela = 'ped';
+      S.voltouDeAtualizacao = true;
+      return;
+    }
+    if (filas.length && !comecou && restante > 0) {
+      // Fila montada mas nada impresso ainda: volta direto para ela.
+      S.filas = filas;
+      S.tela = 'imp';
+    } else if (!filas.length && S.sel.length && (p.tela === 'ped' || p.tela === 'prev')) {
+      S.tela = 'ped';
+    }
+    if (filas.length && comecou && restante > 0) {
       var sim = await perguntar('Continuar o pedido que ficou pela metade?',
         'O app foi fechado no meio da impressão, ' + dataCurta(p.quando) + '. Já saíram ' + plural(prontas, 'folha', 'folhas') + ' e ' + (restante === 1 ? 'falta 1 folha' : 'faltam ' + restante + ' folhas') + '.',
         'Sim, continuar', 'Não, começar outro');
@@ -2158,7 +2173,7 @@
     texto.textContent = 'Pronto! O app vai fechar e abrir de novo já na versão ' + i.valor.nova + '. Suas fotos e o pedido continuam lá.';
     clearTimeout(salvarPedidoTimer);
     var vazio = !S.sel.length && !S.filas.length;
-    await api.salvarPedido(vazio || tudoPronto() ? null : dadosPedido());
+    await api.salvarPedido(vazio || tudoPronto() ? null : Object.assign(dadosPedido(), { atualizacao: true }));
     await limparFilaApp('atualizar');
     setTimeout(function () { api.reiniciarApp(); }, 2500);
   }
@@ -2588,7 +2603,8 @@
     // Folhas que ficaram presas na impressora da vez anterior (antes de atualizar ou fechar) saem da fila.
     var tirou = await limparFilaApp('abrir o app');
     await retomarPedidoGuardado();
-    if (tirou) avisar(plural(tirou, 'folha antiga foi tirada', 'folhas antigas foram tiradas') + ' da fila da impressora.', '', 6000);
+    if (S.voltouDeAtualizacao) avisar('App atualizado para a versão ' + (S.versao || '') + '. ' + (S.filas.length ? 'A fila continua aqui: é só clicar para continuar.' : 'O pedido continua aqui.'), 'nova', 8000);
+    else if (tirou) avisar(plural(tirou, 'folha antiga foi tirada', 'folhas antigas foram tiradas') + ' da fila da impressora.', '', 6000);
     render();
     atualizarImpressora();
   })();

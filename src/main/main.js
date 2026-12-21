@@ -149,7 +149,9 @@ function prepararFolha(fotoId, dpi) {
     height: Math.round(297 / 25.4 * 96 * zoom),
     useContentSize: true,
     enableLargerThanScreen: true,
-    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, offscreen: !!dpi, zoomFactor: zoom, backgroundThrottling: false }
+    // Sem zoomFactor: o Chromium limita o zoom e a folha saía menor que a imagem (ou fora do lugar).
+    // A própria folha se amplia por CSS para ocupar a janela inteira (veja folha.js, "r=1").
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, offscreen: !!dpi, backgroundThrottling: false }
   });
   const w = janelaImpressao;
   if (dpi) w.setContentSize(Math.round(210 / 25.4 * 96 * zoom), Math.round(297 / 25.4 * 96 * zoom));
@@ -167,7 +169,7 @@ function prepararFolha(fotoId, dpi) {
       if (titulo === 'erro') acabar(new ErroUsuario('Não deu para abrir o arquivo da foto. Ele pode estar estragado.'));
     });
     w.loadFile(path.join(__dirname, '..', 'renderer', 'folha.html'), {
-      query: { id: fotoId, aj: JSON.stringify(aj), fm: JSON.stringify(Layout.normalizarForma(foto.forma)), ed: JSON.stringify(Edicao.normalizar(foto.edicao)) }
+      query: { id: fotoId, aj: JSON.stringify(aj), fm: JSON.stringify(Layout.normalizarForma(foto.forma)), ed: JSON.stringify(Edicao.normalizar(foto.edicao)), r: dpi ? '1' : '' }
     }).catch((e) => acabar(e));
   });
 }
@@ -179,26 +181,36 @@ const DPI_IMAGEM = { normal: 300, alta: 360, maxima: 450 };
 async function folhaEmImagem(w) {
   // Espera a folha assentar no novo tamanho e pega o quadro desenhado mais recente.
   const imagem = await new Promise((resolve, reject) => {
+    // Pega o último quadro só quando a folha parou de mudar (o Chromium pinta a folha grande aos pedaços,
+    // e um quadro pego cedo demais sai com partes em branco).
     let ultimo = null;
+    let ultimoEm = 0;
     const inicio = Date.now();
-    const aoPintar = (_e, _sujo, img) => { ultimo = img; };
+    const aoPintar = (_e, _sujo, img) => { ultimo = img; ultimoEm = Date.now(); };
     w.webContents.on('paint', aoPintar);
     w.webContents.setFrameRate(15);
     w.webContents.invalidate();
     const conferir = () => {
       if (w.isDestroyed()) { reject(new ErroUsuario('A folha fechou antes de ficar pronta.')); return; }
-      if (ultimo && Date.now() - inicio > 700) {
+      const agora = Date.now();
+      if (ultimo && agora - inicio > 1200 && agora - ultimoEm > 700) {
         w.webContents.removeListener('paint', aoPintar);
         resolve(ultimo);
         return;
       }
-      if (Date.now() - inicio > 20000) { reject(new ErroUsuario('A folha demorou demais para ficar pronta.')); return; }
-      w.webContents.invalidate();
+      if (agora - inicio > 25000) { reject(new ErroUsuario('A folha demorou demais para ficar pronta.')); return; }
+      if (!ultimo && agora - inicio > 1000) w.webContents.invalidate();
       setTimeout(conferir, 150);
     };
     setTimeout(conferir, 150);
   });
   if (imagem.isEmpty()) throw new ErroUsuario('Não deu para preparar a folha.');
+  // A imagem tem que ter a proporção do A4; se não tiver (janela cortada pelo Windows, por exemplo),
+  // não manda: o app usa o outro jeito de imprimir, que sempre respeita o A4.
+  const tam = imagem.getSize();
+  if (Math.abs(tam.height / tam.width - 297 / 210) > 0.01) {
+    throw new Error('imagem da folha com tamanho errado (' + tam.width + 'x' + tam.height + ')');
+  }
   const arquivo = path.join(os.tmpdir(), 'impressao-facil-folha-' + Date.now() + '.png');
   await fs.promises.writeFile(arquivo, imagem.toPNG());
   return { arquivo, largura: imagem.getSize().width, altura: imagem.getSize().height };

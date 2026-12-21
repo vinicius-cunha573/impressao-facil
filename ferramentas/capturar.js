@@ -15,7 +15,7 @@ process.on('uncaughtException', (e) => { console.error('ERRO:', e); process.exit
 fs.mkdirSync(saida, { recursive: true });
 
 const base = fs.mkdtempSync(path.join(os.tmpdir(), 'impressao-facil-'));
-process.env.IMPRESSAO_FACIL_DADOS = path.join(base, 'biblioteca');
+process.env.IMPRESSAO_FACIL_DADOS = process.env.IMPRESSAO_FACIL_DADOS || path.join(base, 'biblioteca');
 process.env.IMPRESSAO_FACIL_IMPRESSORA_FALSA = process.env.IMPRESSAO_FACIL_IMPRESSORA_FALSA || 'EPSON L1250 Series';
 process.env.IMPRESSAO_FACIL_PDF_DIR = process.env.IMPRESSAO_FACIL_PDF_DIR || path.join(saida, 'pdf');
 process.env.IMPRESSAO_FACIL_ESTADO_FALSO = path.join(base, 'estado.json');
